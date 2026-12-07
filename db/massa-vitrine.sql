@@ -3,21 +3,21 @@
    PROPOSITO: o banco da HML criado do zero com `vitrine = true` (o CriadorDeBanco) recebe o db/seed-demo.sql e
    depois este arquivo, para quem abre a HML ver cada tela com algo de verdade dentro. Sao oito Pedidos de
    fabricacao, cada um num estagio que as telas mostram, e o Retrabalho de um deles:
-     PED-1041  Mineração Serra Alta         atrasado: EmProducao, entrega ha 6 dias, Pecas no Corte a Laser e na Dobra
-     PED-1042  Agroindustrial Vale Verde    pausado: EmProducao, com a pausa aberta ha 2 dias
-     PED-1043  Cimentos Planalto            meio da producao: a Peca dividida em 4 Setores, com lotes aguardando
+     PED-1041  Cliente A                   atrasado: EmProducao, entrega ha 6 dias, Pecas no Corte a Laser e na Dobra
+     PED-1042  Cliente B                   pausado: EmProducao, com a pausa aberta ha 2 dias
+     PED-1043  Cliente C                   meio da producao: a Peca dividida em 4 Setores, com lotes aguardando
                                             coleta, de 2 a 9 dias
-     PED-1044  Portos do Sul Logística      Kit na Solda (UtilizaKit): um conjunto montado (o Inicio da Peca aponta a
+     PED-1044  Cliente D                   Kit na Solda (UtilizaKit): um conjunto montado (o Inicio da Peca aponta a
                                             Montagem), um conjunto a espera de montagem na Solda e, no Corte a Laser,
                                             filhos prontos que ainda nao fecham um conjunto (o "Kit incompleto")
-     PED-1045  Usina Santa Clara            aguardando expedicao (C11 da 5A: todo o nao expedido no local de
+     PED-1045  Cliente E                   aguardando expedicao (C11 da 5A: todo o nao expedido no local de
                                             expedicao): uma Peca aferida Conforme e outra NaoConforme, com a contagem,
                                             e uma remessa parcial ja feita
-     PED-1046  Fertilizantes Cerrado        perda e reposicao: uma baixa por MortaEmProcesso de 2 unidades da Peca e o
+     PED-1046  Cliente F                   perda e reposicao: uma baixa por MortaEmProcesso de 2 unidades da Peca e o
                                             Retrabalho PED-1046-R1 que a repoe (MotivoRetrabalho Perda), ligado como a
                                             5B-2 liga (Perda.PedidoRetrabalhoId) e com a Peca copiada a iniciar
-     PED-1047  Metalúrgica Horizonte        recem-aberto: Aberto, Peca com dois Itens e Roteiro, nada iniciado
-     PED-1048  Papel e Celulose Ribeira     concluido: tudo expedido em duas remessas
+     PED-1047  Cliente G                   recem-aberto: Aberto, Peca com dois Itens e Roteiro, nada iniciado
+     PED-1048  Cliente H                   concluido: tudo expedido em duas remessas
    FORMA: cada linha e a que a API gravaria para a acao correspondente (os CHECKs do livro e as regras 9 e 22 a 40 de
    specs/01): Inicio, Termino e Entrega pelo Roteiro; a montagem do Kit como a Fase 3D a grava (dbo.Montagem, a baixa
    de cada filho e o Inicio do pai apontando-a); a entrega ao AguardandoMontagem da Solda so em conjunto completo
@@ -33,7 +33,7 @@
    Idempotente por numero de Pedido: o Pedido que ja existe nao e recriado, e o livro so e gerado para os Pedidos
    criados NESTA execucao; tudo numa transacao, com SET XACT_ABORT ON.
    CARGA: depois do db/seed.sql e do db/seed-demo.sql, com -b -f 65001 (a codepage preserva a acentuacao dos
-   clientes; ver CLAUDE.md, «Comandos»):
+   Setores do seed-demo.sql, que esta massa usa por nome; os clientes daqui sao genericos e sem acento; ver CLAUDE.md, «Comandos»):
      MSYS_NO_PATHCONV=1 docker compose cp db/massa-vitrine.sql sqlserver:/tmp/massa-vitrine.sql
      MSYS_NO_PATHCONV=1 docker compose exec -T sqlserver /opt/mssql-tools18/bin/sqlcmd \
        -S localhost -U sa -P 'Your_strong_Pass123' -C -I -b -f 65001 -d Rastreamento -i /tmp/massa-vitrine.sql
@@ -75,7 +75,7 @@ DECLARE @Entrega DATE, @Conclusao DATETIME2;
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1041')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1041', N'Mineração Serra Alta', N'Fabricacao', N'EmProducao', DATEADD(DAY, -20, @Agora),
+    VALUES (N'PED-1041', N'Cliente A', N'Fabricacao', N'EmProducao', DATEADD(DAY, -20, @Agora),
             DATEADD(DAY, -6, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -109,7 +109,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1042')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1042', N'Agroindustrial Vale Verde', N'Fabricacao', N'EmProducao', DATEADD(DAY, -12, @Agora),
+    VALUES (N'PED-1042', N'Cliente B', N'Fabricacao', N'EmProducao', DATEADD(DAY, -12, @Agora),
             DATEADD(DAY, 10, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -143,7 +143,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1043')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1043', N'Cimentos Planalto', N'Fabricacao', N'EmProducao', DATEADD(DAY, -11, @Agora),
+    VALUES (N'PED-1043', N'Cliente C', N'Fabricacao', N'EmProducao', DATEADD(DAY, -11, @Agora),
             DATEADD(DAY, 12, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -178,7 +178,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1044')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1044', N'Portos do Sul Logística', N'Fabricacao', N'EmProducao', DATEADD(DAY, -10, @Agora),
+    VALUES (N'PED-1044', N'Cliente D', N'Fabricacao', N'EmProducao', DATEADD(DAY, -10, @Agora),
             DATEADD(DAY, 8, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -238,7 +238,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1045')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1045', N'Usina Santa Clara', N'Fabricacao', N'AguardandoExpedicao', DATEADD(DAY, -14, @Agora),
+    VALUES (N'PED-1045', N'Cliente E', N'Fabricacao', N'AguardandoExpedicao', DATEADD(DAY, -14, @Agora),
             DATEADD(DAY, 3, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -301,7 +301,7 @@ BEGIN
     SET @Entrega = DATEADD(DAY, 15, @Hoje);
 
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1046', N'Fertilizantes Cerrado', N'Fabricacao', N'EmProducao', DATEADD(DAY, -12, @Agora), @Entrega, @Admin);
+    VALUES (N'PED-1046', N'Cliente F', N'Fabricacao', N'EmProducao', DATEADD(DAY, -12, @Agora), @Entrega, @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
     INSERT INTO dbo.Agrupamento (PedidoId, Codigo, Tipo, CriadoPorUsuarioId, CriadoEm)
@@ -323,7 +323,7 @@ BEGIN
 
     -- O Retrabalho, como o RetrabalhoUseCase o grava: o numero sugerido, o cliente e a entrega do original, Aberto.
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, PedidoOrigemId, MotivoRetrabalho, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1046-R1', N'Fertilizantes Cerrado', N'Retrabalho', @Pedido, N'Perda', N'Aberto', DATEADD(DAY, -2, @Agora),
+    VALUES (N'PED-1046-R1', N'Cliente F', N'Retrabalho', @Pedido, N'Perda', N'Aberto', DATEADD(DAY, -2, @Agora),
             @Entrega, @Admin);
     SET @Retrabalho = SCOPE_IDENTITY();
 
@@ -362,7 +362,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM dbo.Pedido WHERE Numero = N'PED-1047')
 BEGIN
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, CriadoPorUsuarioId)
-    VALUES (N'PED-1047', N'Metalúrgica Horizonte', N'Fabricacao', N'Aberto', DATEADD(DAY, -1, @Agora),
+    VALUES (N'PED-1047', N'Cliente G', N'Fabricacao', N'Aberto', DATEADD(DAY, -1, @Agora),
             DATEADD(DAY, 25, @Hoje), @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
@@ -395,7 +395,7 @@ BEGIN
     SET @Conclusao = DATEADD(DAY, -6, @Agora);
 
     INSERT INTO dbo.Pedido (Numero, Cliente, Tipo, Status, DataAbertura, DataEntrega, DataConclusao, CriadoPorUsuarioId)
-    VALUES (N'PED-1048', N'Papel e Celulose Ribeira', N'Fabricacao', N'Concluido', DATEADD(DAY, -25, @Agora),
+    VALUES (N'PED-1048', N'Cliente H', N'Fabricacao', N'Concluido', DATEADD(DAY, -25, @Agora),
             DATEADD(DAY, -2, @Hoje), @Conclusao, @Admin);
     SET @Pedido = SCOPE_IDENTITY();
 
