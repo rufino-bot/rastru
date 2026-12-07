@@ -32,8 +32,8 @@
    nome e codigo, e aborta se faltarem. Marca a Solda com UtilizaKit = 1 se o seed-demo nao a marcou.
    Idempotente por numero de Pedido: o Pedido que ja existe nao e recriado, e o livro so e gerado para os Pedidos
    criados NESTA execucao; tudo numa transacao, com SET XACT_ABORT ON.
-   CARGA: depois do db/seed.sql e do db/seed-demo.sql, com -b -f 65001 (a codepage preserva a acentuacao dos
-   Setores do seed-demo.sql, que esta massa usa por nome; os clientes daqui sao genericos e sem acento; ver CLAUDE.md, «Comandos»):
+   CARGA: depois do db/seed.sql e do db/seed-demo.sql, com -b -f 65001 (esta massa nao tem texto acentuado,
+   entao a codepage e inocua para ela; ela importa para o seed-demo.sql carregado antes; ver CLAUDE.md, «Comandos»):
      MSYS_NO_PATHCONV=1 docker compose cp db/massa-vitrine.sql sqlserver:/tmp/massa-vitrine.sql
      MSYS_NO_PATHCONV=1 docker compose exec -T sqlserver /opt/mssql-tools18/bin/sqlcmd \
        -S localhost -U sa -P 'Your_strong_Pass123' -C -I -b -f 65001 -d Rastreamento -i /tmp/massa-vitrine.sql
