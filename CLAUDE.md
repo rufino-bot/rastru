@@ -1449,7 +1449,7 @@ Retrabalho `PED-1046-R1` fica com o `Cliente F` do original), então a acentuaç
 `seed-demo.sql` que a massa usa, e o teste de que sobreviveu é medir: `LEN(Nome)` do Setor `Rebarbação` é **10**, e lido
 como Latin-1 daria 12. A cobertura é o `MassaDaVitrineTests`, num banco
 descartável próprio: a suíte nunca a carrega no banco compartilhado. Medido em 2026-11-26: carregada à mão no banco de dev
-depois do `seed-demo.sql`, `LEN(Cliente)` do `PED-1041` (então `Mineração Serra Alta`) deu 20, e a segunda carga não criou
+depois do `seed-demo.sql`, `LEN(Cliente)` do `PED-1041` (então com acento no nome do cliente) deu 20, e a segunda carga não criou
 nada. **Remedido em 2026-12-07**, depois dos clientes genéricos, no banco de dev regenerado e carregado à mão (`seed-demo.sql`
 e, duas vezes, `massa-vitrine.sql`, com `-b -f 65001`): `LEN(Nome)` do Setor `Rebarbação` deu 10, a consulta de `PED-104%` deu
 9 Pedidos com `Cliente A` a `Cliente H` e a segunda carga não mudou a contagem de Pedidos (9) nem a de `dbo.Movimentacao` (52).
