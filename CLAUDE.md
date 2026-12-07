@@ -1444,10 +1444,15 @@ Solda (um conjunto montado, outro à espera de montagem e, no Corte a Laser, fil
 embalagem nem "Usar a sobra". Usa os Setores e Componentes do `seed-demo.sql` por nome e código (aborta se faltarem), marca a
 Solda com `UtilizaKit = 1` e usa o `admin`. É idempotente por número de Pedido: o que já existe não é recriado, e o livro só
 é gerado para os Pedidos criados na execução, tudo numa transação. **Carregue-a com `-b -f 65001`**, por `docker compose
-cp` e `-i`, depois do `seed-demo.sql`; o teste de que a acentuação sobreviveu é medir: `LEN(Cliente)` do `PED-1041`
-(`Mineração Serra Alta`) é **20**, e lido como Latin-1 daria 22. A cobertura é o `MassaDaVitrineTests`, num banco
+cp` e `-i`, depois do `seed-demo.sql`; os clientes são genéricos (`Cliente A` a `Cliente H`, um por Pedido, e o Retrabalho
+`PED-1046-R1` fica com o `Cliente F` do original) e a massa **não tem mais texto acentuado** (os Setores que ela usa são
+Corte a Laser, Dobra, Solda e Pintura), então o `-f 65001` é inócuo para ela; ele continua importando para o `seed-demo.sql`
+carregado antes, e o teste de que a codepage sobreviveu é o desse parágrafo (o Setor `Rebarbação`). A cobertura é o `MassaDaVitrineTests`, num banco
 descartável próprio: a suíte nunca a carrega no banco compartilhado. Medido em 2026-11-26: carregada à mão no banco de dev
-depois do `seed-demo.sql`, `LEN(Cliente)` deu 20, e a segunda carga não criou nada.
+depois do `seed-demo.sql`, `LEN(Cliente)` do `PED-1041` (então com acento no nome do cliente) deu 20, e a segunda carga não criou
+nada. **Remedido em 2026-12-07**, depois dos clientes genéricos, no banco de dev regenerado e carregado à mão (`seed-demo.sql`
+e, duas vezes, `massa-vitrine.sql`, com `-b -f 65001`): `LEN(Nome)` do Setor `Rebarbação` deu 10, a consulta de `PED-104%` deu
+9 Pedidos com `Cliente A` a `Cliente H` e a segunda carga não mudou a contagem de Pedidos (9) nem a de `dbo.Movimentacao` (52).
 
 **Banco regenerado em 2026-08-04.** Ele foi recriado do zero (`DROP DATABASE` +
 `specs/02-modelo-de-dados.sql` + `db/seed.sql`) porque estava em desacordo com a fonte de
