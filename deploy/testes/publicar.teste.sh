@@ -42,6 +42,29 @@ sem_variaveis() {
   done
 }
 
+# O `docker inspect` e o `sleep` de mentira: DEPOIS é o que o contêiner mostra passada a espera.
+de_pe() {
+  DEPOIS="$1" bash -c '
+    . "$1"
+    docker() {
+      case "$3" in
+        "{{.RestartCount}}") echo 2 ;;
+        *) echo "$DEPOIS" ;;
+      esac
+    }
+    sleep() { :; }
+    conferir_que_ficaram_de_pe c1 c2' _ "$deploy/publicar.sh"
+}
+
+conteiner_que_cai() {
+  local estado
+  de_pe "running false 2" || falhar "recusou o contêiner estável"
+  for estado in "running false 3" "restarting true 3" "exited false 2"; do
+    if de_pe "$estado" 2>/dev/null; then falhar "aceitou '$estado'"; fi
+  done
+}
+
 caso "mantem as tres mais novas e a atual" tres_mais_novas
 caso "sem imagem ou dominio nao comeca" sem_variaveis
+caso "conteiner que cai depois da troca nao passa" conteiner_que_cai
 terminar

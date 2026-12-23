@@ -15,6 +15,7 @@ umask 022
 config_do_ssh=/etc/ssh/sshd_config.d/00-rastru.conf
 chave_do_host=/etc/ssh/ssh_host_ed25519_key.pub
 config_do_docker=/etc/docker/daemon.json
+fstab=/etc/fstab
 
 problemas=()
 chaves=()
@@ -77,8 +78,39 @@ portas_do_ssh() {
   fi
 }
 
+# Verdadeiro se algum dos alvos é uma das palavras da lista.
+lista_contem() {
+  local lista=" $1 " alvo
+  shift
+  for alvo in "$@"; do
+    [[ $lista != *" $alvo "* ]] || return 0
+  done
+  return 1
+}
+
+# Recebe a saída do `sshd -T`: o que nela barraria o login do deploy só com a chave.
+conferir_diretivas_do_ssh() {
+  local efetiva="$1" diretiva metodos arquivos
+  grep -qx 'pubkeyauthentication yes' <<< "$efetiva" ||
+    problema "o SSH está com o login por chave desligado (PubkeyAuthentication)."
+  for diretiva in allowusers allowgroups denyusers denygroups; do
+    if grep -q "^$diretiva " <<< "$efetiva"; then
+      problema "o SSH tem '$diretiva', que pode barrar o usuário deploy. Tire a diretiva antes."
+    fi
+  done
+  # Cada palavra é uma alternativa; dentro dela, os métodos separados por vírgula são exigidos juntos.
+  metodos="$(sed -n 's/^authenticationmethods //p' <<< "$efetiva")"
+  if [ -n "$metodos" ] && ! lista_contem "$metodos" any publickey; then
+    problema "o SSH tem 'AuthenticationMethods $metodos', que a chave sozinha não satisfaz."
+  fi
+  arquivos="$(sed -n 's/^authorizedkeysfile //p' <<< "$efetiva")"
+  if ! lista_contem "$arquivos" .ssh/authorized_keys %h/.ssh/authorized_keys; then
+    problema "o AuthorizedKeysFile do SSH não inclui .ssh/authorized_keys, onde a chave do deploy é gravada."
+  fi
+}
+
 conferir_ssh() {
-  local efetiva porta diretiva
+  local efetiva porta
   if ! command -v sshd >/dev/null 2>&1; then
     problema "sshd não encontrado (instale openssh-server)."
     return 0
@@ -93,13 +125,7 @@ conferir_ssh() {
   for porta in $(portas_do_ssh | sort -un); do
     [ "$porta" = 22 ] || problema "o SSH atende na porta $porta, e o firewall só liberaria a 22: você ficaria de fora."
   done
-  grep -qx 'pubkeyauthentication yes' <<< "$efetiva" ||
-    problema "o SSH está com o login por chave desligado (PubkeyAuthentication)."
-  for diretiva in allowusers allowgroups; do
-    if grep -q "^$diretiva " <<< "$efetiva"; then
-      problema "o SSH tem '$diretiva', que pode barrar o usuário deploy. Tire a diretiva antes."
-    fi
-  done
+  conferir_diretivas_do_ssh "$efetiva"
 }
 
 conferir_maquina() {
@@ -121,7 +147,30 @@ passo() { echo "== $1"; }
 
 # No EXIT, enquanto o preparo está em andamento.
 ao_parar_no_meio() {
-  echo "O preparo PAROU no meio (veja o erro acima). O SSH só muda no último passo. Corrija e rode de novo." >&2
+  echo "O preparo PAROU no meio (veja o erro acima). Corrija e rode de novo." >&2
+  if [ -e "$config_do_ssh" ]; then
+    echo "ATENÇÃO: o SSH já está fechado (sem senha e sem root). NÃO feche esta sessão sem antes testar, em outra" \
+      "janela, o login do deploy. Para voltar atrás:  rm $config_do_ssh && systemctl try-reload-or-restart ssh" >&2
+  else
+    echo "O SSH não mudou: ele só muda no último passo." >&2
+  fi
+}
+
+# Para o que falha enquanto a VPS nova ainda está se arrumando (o cloud-init segurando as travas do apt).
+com_tentativas() {
+  local tentativa
+  for tentativa in 1 2 3 4 5; do
+    "$@" && return 0
+    [ "$tentativa" -lt 5 ] || break
+    echo "  falhou (tentativa $tentativa de 5); aguardando $((tentativa * 15)) s" >&2
+    sleep $((tentativa * 15))
+  done
+  return 1
+}
+
+# Termina uma instalação que ficou pela metade, sem perguntar nada.
+consertar_dpkg() {
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a dpkg --force-confdef --force-confold --configure -a </dev/null
 }
 
 apt() {
@@ -131,9 +180,27 @@ apt() {
 
 instalar_pacotes() {
   passo "atualizar o sistema e instalar os pacotes"
-  apt update
+  com_tentativas consertar_dpkg
+  com_tentativas apt update
   apt upgrade
   apt install docker.io docker-compose-v2 ufw unattended-upgrades
+}
+
+# A prova da rotação: um contêiner criado agora recebe o padrão do daemon em uso, e não o do arquivo. A imagem
+# é um tar vazio importado, sem baixar nada, e o contêiner nunca é iniciado.
+rotacao_do_log_ativa() {
+  local imagem=rastru-prova-do-log conteiner configuracao
+  tar -cf - -T /dev/null | docker import - "$imagem" >/dev/null || return 1
+  if ! conteiner="$(docker create "$imagem" /nada)"; then
+    docker image rm "$imagem" >/dev/null || true
+    return 1
+  fi
+  configuracao="$(docker inspect --format \
+    '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}' \
+    "$conteiner")" || configuracao=""
+  docker rm "$conteiner" >/dev/null || true
+  docker image rm "$imagem" >/dev/null || true
+  [ "$configuracao" = "json-file 10m 3" ]
 }
 
 configurar_docker() {
@@ -142,20 +209,36 @@ configurar_docker() {
   novo="$(printf '{\n  "log-driver": "json-file",\n  "log-opts": { "max-size": "10m", "max-file": "3" }\n}')"
   mkdir -p /etc/docker
   systemctl enable --now docker
-  if [ -f "$config_do_docker" ] && [ "$(cat "$config_do_docker")" = "$novo" ]; then
-    return 0
+  if [ ! -f "$config_do_docker" ] || [ "$(cat "$config_do_docker")" != "$novo" ]; then
+    if [ -f "$config_do_docker" ]; then
+      copia="$config_do_docker.antes-do-rastru.$(date +%Y%m%d%H%M%S)"
+      cp -p "$config_do_docker" "$copia"
+      echo "AVISO: o $config_do_docker que existia foi substituído. A cópia está em $copia."
+    fi
+    printf '%s\n' "$novo" > "$config_do_docker"
   fi
-  if [ -f "$config_do_docker" ]; then
-    copia="$config_do_docker.antes-do-rastru.$(date +%Y%m%d%H%M%S)"
-    cp -p "$config_do_docker" "$copia"
-    echo "AVISO: o $config_do_docker que existia foi substituído. A cópia está em $copia."
-  fi
-  printf '%s\n' "$novo" > "$config_do_docker"
-  systemctl restart docker
+  # O arquivo certo não basta: uma execução que morreu antes de reiniciar deixa o daemon com o padrão antigo.
+  rotacao_do_log_ativa || systemctl restart docker
+}
+
+swapfile_ativo() { swapon --show=NAME --noheadings | grep -qx /swapfile; }
+
+fstab_tem_o_swapfile() { grep -Eq '^[[:space:]]*/swapfile[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' "$fstab"; }
+
+# O /swapfile ligado tem de voltar depois do reinício. O swap que o provedor montou vale como está.
+swapfile_persistido() { ! swapfile_ativo || fstab_tem_o_swapfile; }
+
+gravar_swapfile_no_fstab() {
+  fstab_tem_o_swapfile || printf '\n/swapfile none swap sw 0 0\n' >> "$fstab"
 }
 
 criar_swap() {
   passo "swap"
+  if swapfile_ativo; then
+    echo "  o /swapfile já está ligado"
+    gravar_swapfile_no_fstab
+    return 0
+  fi
   if [ -n "$(swapon --show --noheadings)" ]; then
     echo "  a máquina já tem swap"
     return 0
@@ -164,7 +247,7 @@ criar_swap() {
   chmod 600 /swapfile
   mkswap /swapfile
   swapon /swapfile
-  grep -q '^/swapfile[[:space:]]' /etc/fstab || printf '\n/swapfile none swap sw 0 0\n' >> /etc/fstab
+  gravar_swapfile_no_fstab
 }
 
 criar_usuario() {
@@ -255,9 +338,12 @@ conferir_resultado() {
     item "ufw libera a $porta/tcp" tem_linha "$firewall" "^$porta/tcp +ALLOW"
   done
   item "swap ligado" tem_linha "$(swapon --show --noheadings)" .
+  item "swap volta depois do reinício" swapfile_persistido
   item "docker compose, como deploy" como_deploy 'docker compose version'
   item "socket do Docker, como deploy" como_deploy 'docker info'
-  item "log do Docker em json-file" tem_linha "$(docker info --format '{{.LoggingDriver}}' 2>/dev/null)" '^json-file$'
+  item "log do Docker com rotação (json-file, 10m, 3 arquivos)" rotacao_do_log_ativa
+  item "atualização automática ligada" tem_linha "$(apt-config dump)" '^APT::Periodic::Unattended-Upgrade "1";$'
+  item "reinício automático ligado" tem_linha "$(apt-config dump)" '^Unattended-Upgrade::Automatic-Reboot "true";$'
   item "reinício automático às 07:00" tem_linha "$(apt-config dump)" \
     '^Unattended-Upgrade::Automatic-Reboot-Time "07:00";$'
   item "/opt/rastru é do deploy, modo 750" tem_linha "$(stat -c '%U %a' /opt/rastru)" '^deploy 750$'
@@ -293,6 +379,9 @@ principal() {
   echo
   echo "NÃO FECHE esta sessão de root ainda. Em OUTRA janela, teste:  ssh deploy@$ip"
   echo "Depois do preparo, root só entra pelo console do provedor."
+  echo "Se o ssh deploy@$ip NÃO entrar, volte atrás nesta sessão aberta, de um destes jeitos:"
+  echo "  - rm $config_do_ssh && systemctl try-reload-or-restart ssh   (o SSH volta a aceitar o que aceitava antes)"
+  echo "  - rode este preparo de novo com o arquivo da chave certa"
   if [ "$falhas" -ne 0 ]; then
     echo "O preparo terminou com $falhas item(ns) FALHOU. Corrija antes de fechar a sessão." >&2
     exit 1

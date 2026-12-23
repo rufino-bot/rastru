@@ -42,6 +42,27 @@ apagar_imagens_antigas() {
   done < <(printf '%s\n' "$lista" | imagens_a_apagar "$RASTRU_IMAGEM")
 }
 
+espera_depois_da_troca=10
+
+# Um contêiner pode cair segundos depois de subir: depois da espera, cada um tem de estar rodando, sem estar
+# reiniciando e sem ter reiniciado.
+conferir_que_ficaram_de_pe() {
+  local conteiner antes=() estado i=0
+  for conteiner in "$@"; do
+    antes+=("$(docker inspect --format '{{.RestartCount}}' "$conteiner")")
+  done
+  sleep "$espera_depois_da_troca"
+  for conteiner in "$@"; do
+    estado="$(docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$conteiner")"
+    if [ "$estado" != "running false ${antes[$i]}" ]; then
+      echo "Um contêiner não ficou de pé depois da troca (estado, reiniciando, reinícios: $estado; reinícios antes" \
+        "da espera: ${antes[$i]}): $(docker inspect --format '{{.Name}}' "$conteiner"). Veja o docker logs dele." >&2
+      return 1
+    fi
+    i=$((i + 1))
+  done
+}
+
 passo() {
   etapa="$1"
   echo "== $etapa"
@@ -54,7 +75,7 @@ ao_sair() {
 }
 
 publicar() {
-  local recriar=nao aqui tentativa estado conteiner
+  local recriar=nao aqui tentativa estado conteiner caddy
   case "${1-}" in
     '') ;;
     --recriar) recriar=sim ;;
@@ -121,6 +142,9 @@ publicar() {
   [ -n "$conteiner" ] || { echo "O api-hml não está rodando." >&2; return 1; }
   estado="$(docker inspect --format '{{.State.Status}} {{.Config.Image}}' "$conteiner")"
   [ "$estado" = "running $RASTRU_IMAGEM" ] || { echo "O api-hml está '$estado', e não 'running $RASTRU_IMAGEM'." >&2; return 1; }
+  caddy="$("${compose[@]}" ps -aq caddy)"
+  [ -n "$caddy" ] || { echo "O caddy não está rodando." >&2; return 1; }
+  conferir_que_ficaram_de_pe "$conteiner" "$caddy"
 
   passo "gravar o .env"
   printf "RASTRU_IMAGEM=%s\nRASTRU_DOMINIO_HML=%s\nRASTRU_SEGREDOS='%s'\nRASTRU_CADDYFILE_SHA=%s\n" \
