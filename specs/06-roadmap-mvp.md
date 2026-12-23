@@ -22,7 +22,8 @@ O caso que motivou a regra: o import da estrutura a partir do CAD.
 - Criar projeto React + TypeScript (Vite), estrutura de pastas inicial, tela de login,
   chamada de exemplo à API autenticada.
 - Deploy manual (sem CI/CD por enquanto) — documentar passo a passo de publicação. *Emenda de 2026-11-25: o CI existe
-  desde essa data e o CD está em desenho; ver a seção «CI e CD».*
+  desde essa data e o CD está em desenho; ver a seção «CI e CD». Em 2026-12-23 o CD da HML está construído, ainda não
+  publicado, e o passo a passo é o `deploy/LEIAME.md`.*
 
 ## Fase 1 — Cadastros básicos (CRUD)
 
@@ -960,6 +961,11 @@ A parte 1 foi **concluída e mesclada em 2026-11-25** (rufino-bot/rastru#42). Pr
 A parte 2 foi **concluída e mesclada em 2026-11-26** (rufino-bot/rastru#43; Tasks 1 a 10 do plano
 `docs/superpowers/plans/2026-11-25-cicd-parte-2-container.md`, review de branch e fix wave), com o job `imagem` no `ci.yml`.
 Os três jobs, `backend`, `front` e `imagem`, são check obrigatório da `main` desde 2026-11-26. Primeira execução do job `imagem`: PR rufino-bot/rastru#43, em `36b6b9b` (2026-11-26), run https://github.com/rufino-bot/rastru/actions/runs/45811611394: os três jobs ficaram verdes, `backend` em 7 min 19 s, `front` em 1 min 54 s e `imagem` em 1 min 26 s (constrói a imagem do zero num `ubuntu-24.04` limpo, cria o banco novo, garante o login `rastru_hml`, passa os seis itens da C13 e o `--derrubar` limpa tudo). A seguinte é a parte 3 (HML no ar).
+
+A parte 3 está **construída, ainda não publicada** (2026-12-23; plano
+`docs/superpowers/plans/2026-12-23-cicd-parte-3-hml.md`, PR em rascunho rufino-bot/rastru#46): `deploy.yml`, os scripts de
+`deploy/`, o `deploy/LEIAME.md` e o job `vps` do CI, que ensaia a VPS no runner. Faltam a VPS, o DNS, o Environment `hml`,
+o primeiro deploy, a conferência do usuário no navegador e a review de branch.
 
 ### Fase 6B — Histórico
 

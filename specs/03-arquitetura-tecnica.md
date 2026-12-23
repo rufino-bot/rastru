@@ -137,8 +137,9 @@ próprio.
   única (`Dockerfile` multi-stage: build do Vite, publish da API e as ferramentas do banco), e o Compose em `deploy/`
   (`compose.yaml` e `Caddyfile`) sobe o SQL Server, a API e o Caddy, que termina o TLS (certificado automático na VPS,
   CA local em `localhost`) e manda `X-Forwarded-For` e `X-Forwarded-Proto`. `deploy/subir-local.sh` sobe tudo do zero
-  na máquina local e roda a verificação (`deploy/verificar.sh`); IIS e nginx ficam descartados. O deploy público em si
-  (VPS, DNS, `deploy.yml`) é da parte 3.
+  na máquina local e roda a verificação (`deploy/verificar.sh`); IIS e nginx ficam descartados. O deploy público (parte 3,
+  `deploy.yml`, `deploy/preparar-vps.sh` e `deploy/LEIAME.md`) está **construído, ainda não publicado** (2026-12-23):
+  falta a VPS, o DNS e os segredos do Environment `hml`.
 - Frontend: **decidido (2026-11-25, parte 2 do CI/CD): a API serve o build do Vite.** O build vai
   para o `wwwroot` da imagem e, quando o `wwwroot` tem `index.html`, `SpaDaApi.UsarSpa` registra o
   ramo do SPA **antes** da guarda do prefixo `/api` (ela é um 404 cego para tudo que não começa
@@ -162,12 +163,18 @@ próprio.
   `main` e em todo push na `main`. O job `backend` sobe o SQL Server pelo `scripts/banco-de-teste` e roda
   `dotnet build -warnaserror` e `dotnet test -m:1`; o job `front` roda, em `web/`, `npm ci`, `npm test -- --run --maxWorkers=2` e
   `npm run build`; o job `imagem` (parte 2) constrói a imagem, sobe o Compose local (`bash deploy/subir-local.sh`) e roda
-  a verificação C13. Primeira execução dos dois primeiros: PR rufino-bot/rastru#42, em `44d209e` (2026-11-25), run https://github.com/rufino-bot/rastru/actions/runs/45679448031. O job `backend` ficou verde em 7 min 01 s (build com 0 avisos; Api 617, Application 1.335, Infrastructure 367, 0 falhas; a `Api.Tests` levou 5 min 7 s; artefato `resultados-do-backend` publicado) e o job `front`, verde em 2 min 23 s (2.425 testes em 147 arquivos; `npm run build` ok). Primeira execução do `imagem`: PR rufino-bot/rastru#43, em `36b6b9b` (2026-11-26), run https://github.com/rufino-bot/rastru/actions/runs/45811611394: os três jobs ficaram verdes, `backend` em 7 min 19 s, `front` em 1 min 54 s e `imagem` em 1 min 26 s (constrói a imagem do zero num `ubuntu-24.04` limpo, cria o banco novo, garante o login `rastru_hml`, passa os seis itens da C13 e o `--derrubar` limpa tudo).
-  Os três jobs são check obrigatório da `main` desde 2026-11-26 (configuração do repositório, feita pelo usuário).
-- **O CD está desenhado, não construído.** A abordagem escolhida (A) é: o GitHub Actions gera a imagem, publica no
-  GHCR e entra na VPS por SSH para baixar, migrar, trocar a versão e conferir; HML e PRD na mesma VPS, com Caddy na
-  frente. Detalhes e partição em `docs/superpowers/specs/2026-11-25-ci-cd-design.md`. Até a HML existir, o deploy
-  continua manual.
+  a verificação C13 (e, desde a parte 3, também os testes dos scripts de deploy, `bash deploy/testes/rodar.sh`); o job
+  `vps` (parte 3) prepara o próprio runner como se fosse a VPS e faz um deploy inteiro por SSH. Primeira execução dos dois primeiros: PR rufino-bot/rastru#42, em `44d209e` (2026-11-25), run https://github.com/rufino-bot/rastru/actions/runs/45679448031. O job `backend` ficou verde em 7 min 01 s (build com 0 avisos; Api 617, Application 1.335, Infrastructure 367, 0 falhas; a `Api.Tests` levou 5 min 7 s; artefato `resultados-do-backend` publicado) e o job `front`, verde em 2 min 23 s (2.425 testes em 147 arquivos; `npm run build` ok). Primeira execução do `imagem`: PR rufino-bot/rastru#43, em `36b6b9b` (2026-11-26), run https://github.com/rufino-bot/rastru/actions/runs/45811611394: os três jobs ficaram verdes, `backend` em 7 min 19 s, `front` em 1 min 54 s e `imagem` em 1 min 26 s (constrói a imagem do zero num `ubuntu-24.04` limpo, cria o banco novo, garante o login `rastru_hml`, passa os seis itens da C13 e o `--derrubar` limpa tudo).
+  `backend`, `front` e `imagem` são check obrigatório da `main` desde 2026-11-26 (configuração do repositório, feita pelo
+  usuário); o `vps` não é. Primeira execução verde dos quatro: run
+  https://github.com/rufino-bot/rastru/actions/runs/51400409274 (2026-12-23, `88b6f71`; `vps` em 8 min 48 s, `backend` em
+  6 min 45 s, `front` em 1 min 49 s, `imagem` em 1 min 40 s).
+- **O CD da HML está construído, ainda não publicado** (2026-12-23). O workflow `.github/workflows/deploy.yml` roda quando
+  o CI de um push na `main` termina verde (e por botão: publicar, voltar para um SHA ou recriar o banco da HML), publica a
+  imagem no GHCR e entra na VPS por SSH (`deploy/enviar.sh` e `deploy/publicar.sh`), que prepara o banco antes de trocar a
+  versão, e confere de fora (`deploy/verificar.sh`); o job `conferir-log` procura os segredos no log. O passo a passo do
+  usuário é o `deploy/LEIAME.md`. Falta a VPS, o DNS, o Environment `hml` e o primeiro deploy de verdade; até lá a HML não
+  existe. A PRD é a parte 4, não construída. Desenho e partição em `docs/superpowers/specs/2026-11-25-ci-cd-design.md`.
 
 > **Emenda de 2026-11-25.** Esta seção dizia "Não existe pipeline hoje" e deixava automatizar como melhoria futura,
 > "fora do MVP". O usuário **reabriu** essa decisão em 2026-11-25 (D3 da spec de CI/CD), e o trabalho passa na frente
@@ -183,7 +190,8 @@ mesmo gatilho, **obrigatório antes do primeiro deploy público**. O item 4 carr
 sem ser endurecimento: é condição para o upload de sólido funcionar atrás de um proxy.
 
 1. **TLS é pré-requisito de funcionamento, não melhoria** — *resolvido no desenho (2026-11-25): o Caddy termina o TLS,
-   como o `deploy/Caddyfile` configura; o deploy público é da parte 3.* O cookie de refresh é gravado com
+   como o `deploy/Caddyfile` configura; o deploy público (parte 3) está construído, ainda não publicado, e a
+   verificação de fora (`deploy/verificar.sh`) só prova o certificado quando rodar contra a VPS (2026-12-23).* O cookie de refresh é gravado com
    `Secure = true` (`AuthController`), e navegador não grava cookie `Secure` em HTTP — **exceto em
    `localhost`, que os navegadores tratam como contexto seguro mesmo sem TLS** (é por isso que o
    refresh funciona em desenvolvimento; ver o comentário da entrada `/api` do proxy em
@@ -195,14 +203,18 @@ sem ser endurecimento: é condição para o upload de sólido funcionar atrás d
    `ProxyReverso__Rede`), liga o `UseForwardedHeaders` como primeiro middleware, só para essa rede, com
    `X-Forwarded-For` e `X-Forwarded-Proto` e `ForwardLimit = 1`; vazia, o middleware não é registrado, e CIDR inválido
    ou prefixo zero derruba a aplicação no startup. O `deploy/compose.yaml` fornece a sub-rede e preenche a `ProxyReverso__Rede`, e o Caddy manda os dois
-   cabeçalhos. **Risco para a parte 3:** a rede do Compose não tem IPv6, então cliente IPv6 chegaria ao Caddy pelo
-   gateway `172.30.0.1` e todos dividiriam uma partição só do rate limit; e o gateway, como qualquer processo do host,
-   está dentro do `/24` confiável e pode forjar `X-Forwarded-For` direto na API. Opções: IPv6 na rede ou registro sem
-   AAAA; confiar só no IP fixo do Caddy, como `/32`.
+   cabeçalhos. **O risco da sub-rede inteira confiável foi fechado (parte 3, 2026-12-23):** a `ProxyReverso__Rede` é só o
+   IP fixo do Caddy, `172.30.0.10/32`; os outros contêineres e o gateway saem da metade de cima da rede (`ip_range`
+   `172.30.0.128/25`). Medido na máquina local: o gateway ficou em `172.30.0.128`, e um login com `X-Forwarded-For`
+   forjado, vindo dele, foi registrado com o IP do gateway, e não com o forjado (o mesmo num pedido direto à API, de outro
+   contêiner). Para o IPv6, que a rede do Compose não
+   tem, a decisão é **DNS só com registro A**, e o `deploy.yml` recusa um nome com AAAA. **Falta provar na VPS de verdade**
+   que o log de login mostra o IP real do cliente.
 3. **A `SigningKey` tem validação e procedimento de deploy (2026-11-25).** O `JwtOptionsValidator` recusa, no startup
    (`.ValidateOnStart()`), o valor de placeholder commitado e exige no mínimo 32 bytes: esquecê-la **derruba a aplicação
    ao subir**, não deixa chave fraca em silêncio. O `deploy/compose.yaml` lê a `Jwt__SigningKey` de um `env_file` que o
-   `subir-local.sh` gera aleatória; na VPS é o mesmo arquivo, preenchido no preparo da parte 3.
+   `subir-local.sh` gera aleatória; na VPS, o `deploy.yml` monta o mesmo arquivo a cada deploy, do segredo
+   `JWT_SIGNING_KEY` do Environment `hml` (construído, ainda não publicado).
 4. **O limite de corpo do proxy barra o upload de sólido** — *resolvido no desenho (2026-11-25): o proxy é o Caddy, que
    não impõe limite de corpo por padrão, e o `deploy/Caddyfile` não põe nenhum; o texto abaixo, sobre nginx e IIS,
    fica como histórico.* Se o caminho for container + nginx, o
