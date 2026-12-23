@@ -86,14 +86,22 @@ Git no Windows as converta na sua cópia:
 git show HEAD:deploy/preparar-vps.sh > ~/rastru-preparar-vps.sh
 ```
 
+Entre uma vez como root, sozinho:
+
+```bash
+ssh root@$IP
+```
+
+Na primeira conexão o SSH mostra a impressão digital (`SHA256:...`) da máquina. Para conferir que é a sua VPS, rode no
+**console do provedor** `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` e compare antes de responder `yes`. Alguns
+provedores mandam **trocar a senha de root** neste primeiro login (e o `scp` falharia antes disso): troque, guarde a nova e
+saia com `exit`.
+
 Leve os dois arquivos para a VPS:
 
 ```bash
 scp ~/rastru-preparar-vps.sh ~/rastru-chaves.pub root@$IP:
 ```
-
-Na primeira conexão o SSH mostra a impressão digital (`SHA256:...`) da máquina. Para conferir que é a sua VPS, rode no
-**console do provedor** `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` e compare antes de responder `yes`.
 
 Entre na VPS dentro do `tmux` (vem no Ubuntu Server), que mantém o preparo rodando se a sua conexão cair. Se responder
 `tmux: command not found`, entre com `ssh root@$IP` e, se a conexão cair, só rode o preparo de novo:
@@ -102,6 +110,15 @@ Entre na VPS dentro do `tmux` (vem no Ubuntu Server), que mantém o preparo roda
 ssh -t root@$IP tmux new -A -s preparo
 ```
 
+**Na VPS**, veja se a 80 e a 443 estão livres (algumas imagens de provedor já vêm com um servidor web):
+
+```bash
+ss -ltnp '( sport = :80 or sport = :443 )'
+```
+
+Deve aparecer só o cabeçalho. Se aparecer `apache2` ou `nginx`, desligue-o (`systemctl disable --now apache2`, ou
+`nginx`); o preparo não confere isso, e o deploy falharia com `address already in use`.
+
 **Na VPS**, rode o preparo (troque o IP; ele demora alguns minutos, porque atualiza o sistema):
 
 ```bash
@@ -109,7 +126,8 @@ bash rastru-preparar-vps.sh 203.0.113.7 rastru-chaves.pub
 ```
 
 (Se o provedor entregar um usuário comum com `sudo` em vez de root, use esse usuário no `scp` e no `ssh`, e ponha `sudo`
-na frente deste comando.)
+na frente deste comando e do `ss`. Os arquivos ficam na pasta dele, e não em `/root`, e o comando de desfazer abaixo vira
+`sudo rm ... && sudo systemctl ...`.)
 
 O que esperar:
 
@@ -131,10 +149,12 @@ printf '%s\n' 'COLE AQUI A LINHA INTEIRA' > ~/rastru-hml-known_hosts
 Ainda na outra janela (defina o `IP` nela), teste a chave do deploy:
 
 ```bash
-ssh -i ~/.ssh/rastru_hml_deploy deploy@$IP docker ps
+ssh -i ~/.ssh/rastru_hml_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=~/rastru-hml-known_hosts -o StrictHostKeyChecking=yes deploy@$IP docker ps
 ```
 
-Deve aparecer só o cabeçalho (`CONTAINER ID   IMAGE ...`). Teste também a sua chave pessoal, se a incluiu:
+Deve aparecer só o cabeçalho (`CONTAINER ID   IMAGE ...`). Este teste usa o mesmo arquivo que vai para o GitHub: se
+responder `Host key verification failed`, a linha foi copiada quebrada ou incompleta (ela é uma linha só, com o IP,
+`ssh-ed25519` e o texto longo): refaça o `printf`. Teste também a sua chave pessoal, se a incluiu:
 
 ```bash
 ssh deploy@$IP docker ps
@@ -147,6 +167,8 @@ preparo de novo com o arquivo de chaves certo):
 rm /etc/ssh/sshd_config.d/00-rastru.conf && systemctl try-reload-or-restart ssh
 ```
 
+(Sem chave pessoal, onde este texto diz `ssh deploy@$IP`, use `ssh -i ~/.ssh/rastru_hml_deploy deploy@$IP`.)
+
 Com o `deploy@` funcionando, reinicie a VPS uma vez, pela janela de root (assim o kernel atualizado entra, e você vê que
 tudo volta sozinho):
 
@@ -157,8 +179,8 @@ reboot
 Depois de um ou dois minutos, repita o teste do `docker ps`.
 
 A partir daqui **root só entra pelo console do provedor**, e o `deploy` não tem `sudo`. Então **rodar o preparo de novo**
-(para revogar ou trocar uma chave, por exemplo) é pelo console, com os arquivos que ficaram em `/root`. O `deploy` está no
-grupo `docker`, o que na prática equivale a root: quem tiver a chave privada dele manda na máquina.
+é pelo console; para trocar ou revogar uma chave, siga a seção 10.4. O `deploy` está no grupo `docker`, o que na prática
+equivale a root: quem tiver a chave privada dele manda na máquina.
 
 ## 4. DNS no registro.br
 
@@ -176,13 +198,14 @@ Espere propagar e confira:
 nslookup hml.rastru.app.br
 ```
 
-A resposta deve trazer o IP da VPS.
+Abaixo do nome `hml.rastru.app.br` deve vir o IP da VPS (o primeiro `Address:` da saída é o do seu servidor de DNS, e
+não conta).
 
 ```bash
 nslookup -type=AAAA hml.rastru.app.br
 ```
 
-A resposta **não** pode trazer nenhum endereço.
+Abaixo do nome **não** pode vir nenhum endereço.
 
 ## 5. O Environment `hml`, os segredos e as variáveis
 
@@ -223,6 +246,12 @@ Sem o `gh`, use o caminho pela tela, em 5.5.
 O arquivo nasce **fora da pasta do repositório** (na sua pasta de usuário). Nunca o ponha no repositório, que é público,
 e nunca o commite.
 
+Se você reabriu o Git Bash, volte para a pasta do repositório (troque o caminho):
+
+```bash
+cd /c/caminho/da/pasta/rastru
+```
+
 ```bash
 bash deploy/gerar-segredos.sh ~/rastru-hml-segredos.env
 ```
@@ -250,7 +279,11 @@ A identidade da VPS (o arquivo da seção 3):
 gh secret set SSH_KNOWN_HOSTS --env hml -R rufino-bot/rastru < ~/rastru-hml-known_hosts
 ```
 
-As 2 **variáveis** (não são segredo):
+As 2 **variáveis** (não são segredo). A janela nova do Git Bash esqueceu o `IP`; defina de novo:
+
+```bash
+IP=203.0.113.7
+```
 
 ```bash
 gh variable set VPS_IP --env hml -R rufino-bot/rastru --body "$IP"
@@ -357,8 +390,9 @@ por todo mundo.
 A cada merge na `main`: o CI roda; verde, o **Deploy HML** publica o commit **mais novo** da `main` com o CI verde. Você
 não faz nada. Para ver, **Actions → Deploy HML**; para saber o que está no ar, o `curl` do `/api/saude` acima.
 
-Só um deploy roda por vez. Se um terceiro chegar enquanto um roda e outro espera, o GitHub **cancela o que esperava**: um
-"Cancelled" nessa situação é normal, e o mais novo cobre o conteúdo dele.
+Só um deploy roda por vez. Se um terceiro chegar enquanto um roda e outro espera, o GitHub **cancela o que esperava**. Se
+o cancelado era um automático, o mais novo cobre o conteúdo dele; se era um **recriar** ou um **rollback** seu, dispare-o
+de novo.
 
 A execução tem dois jobs: `publicar` e `conferir-log`. Se o `publicar` falhar, veja **em qual passo** (a tabela vale
 para o `publicar`; no `recriar`, o banco e a API podem já ter sido apagados: seção 9):
@@ -367,7 +401,10 @@ para o `publicar`; no `recriar`, o banco e a API podem já ter sido apagados: se
 |---|---|---|
 | "Commit a publicar", "DNS do domínio", "Imagem no GHCR", "Segredos e chave" | Falhou antes de tocar na VPS. A mensagem diz o que ajustar. | Continua no ar |
 | "Publica na VPS", com erro do próprio SSH | Chave, `SSH_KNOWN_HOSTS`, IP ou porta 22. | Continua no ar |
-| "Publica na VPS", `FALHOU no passo:` … `baixar as imagens`, `subir o SQL Server`, `preparar o banco` ou `conferir as senhas dos usuários` | O banco ou o download falhou **antes** da troca. Em `subir o SQL Server`, veja a senha do `sa` (seção 10); em `preparar o banco`, a seção 11. | Continua no ar |
+| "Publica na VPS", `FALHOU no passo: baixar as imagens` | O download falhou, antes de qualquer troca. | Continua no ar |
+| "Publica na VPS", `FALHOU no passo: subir o SQL Server` | O banco não ficou saudável (veja a senha do `sa`, seção 10.3). O contêiner do banco pode ter sido recriado. | **Pode não estar**: se o banco não voltou, a API fica sem ele. Confira o `/api/saude` |
+| "Publica na VPS", `FALHOU no passo: preparar o banco` | Migração ou preparo do banco, antes da troca (seção 11). | Continua no ar |
+| "Publica na VPS", `FALHOU no passo: conferir as senhas dos usuários` | Algum usuário está com a senha pública do repositório (a saída diz qual). | Continua no ar, **salvo** se você trocou a `LOGIN_SENHA`: a API antiga ainda tem a senha velha do banco. Resolva e rode o deploy de novo logo |
 | "Publica na VPS", `FALHOU no passo: trocar a API e o Caddy` ou `conferir a versão no ar` | A troca começou. | **Pode não estar**: confira o `/api/saude`; se estiver fora, faça o rollback (seção 8) |
 | "Verifica de fora" | A versão **nova já subiu** na VPS, mas a conferência pela internet falhou (DNS, certificado, portas 80 e 443). | **Não**: está a nova |
 
@@ -376,9 +413,9 @@ Ao corrigir, rode de novo pela execução (**Re-run failed jobs**). Num erro pas
 **Depois de um deploy que falhou, não rode `docker compose up` à mão na VPS**: `/opt/rastru` já tem o `compose.yaml` e os
 segredos **novos**, e o `.env` ainda nomeia a imagem **antiga**. Rode o deploy de novo.
 
-**Se o `conferir-log` ficar vermelho** porque achou segredo no log, ele diz os **nomes**: troque cada um (seção 10) e
-apague o log daquela execução (**Actions**, na execução, menu **…** → **Delete all logs**). Se ficou vermelho porque não
-conseguiu o log, rode de novo só esse job.
+**Se o `conferir-log` ficar vermelho** porque achou segredo no log, ele diz os **nomes**. O log de um repositório público é
+visível: **primeiro** apague o log daquela execução (**Actions**, na execução, menu **…** → **Delete all logs**), **depois**
+troque cada segredo (seção 10). Se ficou vermelho porque não conseguiu o log, rode de novo só esse job.
 
 ## 8. Rollback (voltar para uma versão anterior)
 
@@ -398,8 +435,8 @@ Dispare o deploy daquele commit (pelo botão: **Actions → Deploy HML → Run w
 gh workflow run deploy.yml -R rufino-bot/rastru -f acao=publicar -f sha=COLE_OS_40_CARACTERES
 ```
 
-O commit tem de estar na `main`, com o CI verde do push, e ser posterior ao deploy automático. A imagem dele não é
-reconstruída: volta a mesma que já esteve no ar.
+O commit tem de estar na `main`, com o CI verde do push, e ser posterior ao deploy automático. Se ele já foi publicado,
+volta a mesma imagem; se nunca foi (o deploy pula commits quando há um mais novo), ela é construída agora.
 
 Dois limites:
 
@@ -437,7 +474,16 @@ Para gravar um segredo **sem** ele aparecer na tela nem no histórico do termina
 read -rs VALOR
 ```
 
-Cole o valor novo (no Git Bash, `Shift+Insert`) e tecle Enter; nada aparece. Depois:
+**Só agora**, com o `read` esperando, copie o valor novo no gerenciador de senhas (se copiar antes, a área de transferência
+ainda guarda o comando que você colou daqui). Cole (no Git Bash, `Shift+Insert`) e tecle Enter; nada aparece. Confira sem
+mostrar o valor:
+
+```bash
+[[ -n $VALOR && $VALOR != *" "* ]] && echo "ok, ${#VALOR} caracteres" || echo "não é a senha: refaça o read"
+```
+
+Siga só com `ok` e o tamanho esperado (dos gerados: `SENHA_*` 16, `SA_SENHA` e `LOGIN_SENHA` 36, `JWT_SIGNING_KEY` 64).
+Depois:
 
 ```bash
 printf '%s' "$VALOR" | gh secret set SENHA_OPERADOR --env hml -R rufino-bot/rastru
@@ -481,7 +527,8 @@ Grave o segredo `LOGIN_SENHA` e publique. Só isso: o deploy atualiza o login `r
 com o valor novo. Se o deploy falhar **depois** de `preparar o banco`, rode-o de novo logo, porque a API pode ter ficado
 com a senha antiga.
 
-A `JWT_SIGNING_KEY` também é só gravar e publicar: os acessos em uso deixam de valer.
+A `JWT_SIGNING_KEY` também é só gravar e publicar. Ela **não** desloga ninguém: os tokens de acesso em uso são recusados,
+mas as sessões ficam no banco, e o sistema as renova sozinho.
 
 ### 10.3 A senha do `sa` (`SA_SENHA`): a ordem importa
 
@@ -510,13 +557,27 @@ cd /opt/rastru
 read -rs SENHA_NOVA
 ```
 
-Cole a senha nova e tecle Enter. Depois:
+**Só agora** copie a senha **nova** no gerenciador (antes disso, a área de transferência guarda o comando, e ele viraria a
+senha do `sa`). Cole, tecle Enter e confira o formato, sem mostrá-la:
+
+```bash
+[[ $SENHA_NOVA =~ ^Ra1-[0-9a-f]{32}$ ]] && echo ok || echo "não é a senha gerada"
+```
+
+**Só siga se responder `ok`**; senão, repita o `read`. Então troque:
 
 ```bash
 printf "ALTER LOGIN sa WITH PASSWORD = N'%s';\nGO\n" "$SENHA_NOVA" | docker compose exec -T sqlserver bash -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b'
 ```
 
-Não deve responder nada (sem `Msg`).
+Não deve responder nada (sem `Msg`). Confirme que o SQL Server aceita a senha nova:
+
+```bash
+printf '%s\n' "$SENHA_NOVA" | docker compose exec -T sqlserver bash -c 'read -r S; SQLCMDPASSWORD="$S" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -h -1 -Q "SET NOCOUNT ON; SELECT 1"'
+```
+
+Deve responder só `1`. Com `Login failed`, **não** mude o segredo nem feche a janela: refaça o `read` e este comando com a
+senha que o gerenciador tem.
 
 ```bash
 unset SENHA_NOVA
@@ -538,8 +599,66 @@ volume). Por isso a antiga só sai do gerenciador depois de o deploy com a nova 
 
 ### 10.4 A chave SSH
 
-Gere outra (seção 2), ponha a nova no arquivo de chaves no lugar da velha, rode o preparo de novo **pelo console do
-provedor** e grave o segredo `SSH_CHAVE`.
+Trocar a chave exige rodar o preparo de novo, pelo **console do provedor**. Entre o preparo e o novo `SSH_CHAVE` todo deploy
+falha: faça os passos de uma vez, sem merge no meio. A chave nova nasce com **outro nome**, para não apagar a que funciona.
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/rastru_hml_deploy_2 -N "" -C rastru-hml-deploy
+```
+
+(Se perguntar `Overwrite (y/n)?`, responda `n`: é a sobra de uma tentativa anterior; siga com ela.)
+
+```bash
+cat ~/.ssh/rastru_hml_deploy_2.pub ~/.ssh/id_ed25519.pub > ~/rastru-chaves.pub
+```
+
+(Sem chave pessoal: `cp ~/.ssh/rastru_hml_deploy_2.pub ~/rastru-chaves.pub`. Para trocar só a pessoal, não gere nada: monte o
+arquivo com a `rastru_hml_deploy.pub` e a pessoal nova, e o `SSH_CHAVE` fica como está: teste com a pessoal e pare no teste.)
+
+Leve a lista, entrando com a chave **que ainda funciona**:
+
+```bash
+scp -i ~/.ssh/rastru_hml_deploy ~/rastru-chaves.pub deploy@$IP:
+```
+
+**No console, como root**, ponha a lista no lugar da antiga, para a velha não voltar num preparo futuro:
+
+```bash
+mv /home/deploy/rastru-chaves.pub /root/rastru-chaves.pub
+```
+
+```bash
+bash /root/rastru-preparar-vps.sh 203.0.113.7 /root/rastru-chaves.pub
+```
+
+(Com usuário `sudo`: o destino do `mv` e o script são os da pasta dele, e os dois comandos levam `sudo`.) **No seu PC**,
+teste a chave nova:
+
+```bash
+ssh -i ~/.ssh/rastru_hml_deploy_2 -o IdentitiesOnly=yes deploy@$IP docker ps
+```
+
+Só com o teste certo:
+
+```bash
+gh secret set SSH_CHAVE --env hml -R rufino-bot/rastru < ~/.ssh/rastru_hml_deploy_2
+```
+
+Publique (início da seção 10). Com o deploy verde, a nova toma o nome da velha, que é apagada:
+
+```bash
+mv ~/.ssh/rastru_hml_deploy_2 ~/.ssh/rastru_hml_deploy
+```
+
+```bash
+mv ~/.ssh/rastru_hml_deploy_2.pub ~/.ssh/rastru_hml_deploy.pub
+```
+
+Guarde a chave nova no gerenciador de senhas.
+
+**Perdeu a chave do deploy**, mas tem a pessoal: os mesmos passos, com `-i ~/.ssh/id_ed25519` no `scp`. **Sem chave que
+entre**: gere a nova e monte o `~/rastru-chaves.pub` como acima, e, no console, abra `nano /root/rastru-chaves.pub`, troque o
+conteúdo pelas linhas dele (`cat ~/rastru-chaves.pub` as mostra; são públicas), salve e rode o mesmo comando do preparo.
 
 ## 11. Restaurar um backup de migração
 
@@ -585,13 +704,24 @@ Confira pelo horário qual é o de antes do deploy com problema e anote o caminh
 docker compose stop api-hml
 ```
 
-Restaure, **trocando o nome do arquivo** na linha do `RESTORE`:
+Guarde o estado de agora, para poder voltar se escolher o arquivo errado. Rode este bloco **uma vez só** (a segunda
+gravaria por cima):
+
+```bash
+docker compose exec -T sqlserver bash -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b' <<'SQL'
+BACKUP DATABASE [Rastreamento_HML] TO DISK = N'/var/opt/mssql/data/Rastreamento_HML-antes-de-restaurar.bak' WITH INIT, FORMAT;
+GO
+SQL
+```
+
+Restaure. No lugar de `COLE_AQUI_O_CAMINHO.bak`, na linha do `RESTORE`, ponha o **caminho inteiro** que você anotou; sem
+trocar, o comando falha com `Cannot open backup device` e nada é restaurado:
 
 ```bash
 docker compose exec -T sqlserver bash -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b' <<'SQL'
 ALTER DATABASE [Rastreamento_HML] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
 GO
-RESTORE DATABASE [Rastreamento_HML] FROM DISK = N'/var/opt/mssql/data/Rastreamento_HML-1.bak' WITH REPLACE, RECOVERY;
+RESTORE DATABASE [Rastreamento_HML] FROM DISK = N'COLE_AQUI_O_CAMINHO.bak' WITH REPLACE, RECOVERY;
 GO
 ALTER DATABASE [Rastreamento_HML] SET MULTI_USER;
 GO
@@ -607,6 +737,9 @@ ALTER DATABASE [Rastreamento_HML] SET MULTI_USER;
 GO
 SQL
 ```
+
+**Escolheu o arquivo errado?** Rode o mesmo bloco do `RESTORE` com
+`/var/opt/mssql/data/Rastreamento_HML-antes-de-restaurar.bak`: o banco volta a como estava antes.
 
 Agora, um dos dois:
 
@@ -667,16 +800,14 @@ docker image prune -f
 
 Esse backup manual fica no mesmo disco: protege de uma atualização ruim, não da perda da VPS.
 
-**Se perder o acesso SSH** (chave perdida, `deploy@` recusado): entre pelo **console do provedor** como root (se não
-souber a senha de root, o painel costuma ter como redefini-la). De lá:
+**Se perder o acesso SSH** (chave perdida, `deploy@` recusado): entre pelo **console do provedor** como root (se não souber
+a senha de root, o painel costuma ter como redefini-la) e siga o fim da seção 10.4. Apagar o
+`/etc/ssh/sshd_config.d/00-rastru.conf` não dá senha ao `deploy`, que não tem nenhuma: só devolve a configuração do
+provedor para os outros usuários.
 
-- para trocar as chaves, edite o `/root/rastru-chaves.pub` e rode o preparo de novo (seção 3); ele substitui a lista;
-- para voltar a aceitar senha por um momento:
+Se a VPS for trocada ou reinstalada, **o banco se perde** (os backups ficam na própria máquina). Apague a identidade antiga
+no seu PC, repita as seções 3 e 4 e atualize `SSH_KNOWN_HOSTS` e `VPS_IP`:
 
-  ```bash
-  rm /etc/ssh/sshd_config.d/00-rastru.conf && systemctl try-reload-or-restart ssh
-  ```
-
-  e rode o preparo de novo quando terminar, para fechar.
-
-Se a VPS for trocada ou reinstalada: repita as seções 3 e 4 e atualize `SSH_KNOWN_HOSTS` e `VPS_IP`.
+```bash
+ssh-keygen -R $IP
+```
