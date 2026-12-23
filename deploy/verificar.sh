@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Verificação do que subiu (C13): bash deploy/verificar.sh <url-base> <servico-do-banco>
+# Com RASTRU_VERSAO_ESPERADA definida, o /api/saude só vale se responder 200 com essa versão.
 # Para no primeiro item que falha. Respeita CURL_CA_BUNDLE (CA local) e RASTRU_SEGREDOS, RASTRU_IMAGEM e
 # RASTRU_DOMINIO_HML do Compose (este o exige mesmo para rodar só o banco-hml).
 set -u
@@ -22,14 +23,24 @@ status() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$@" 2>/dev/null
 echo "Verificando $base ..."
 
 codigo=000
+versao=""
+saudavel=nao
 for tentativa in $(seq 1 20); do
-  codigo="$(status "$base/api/saude")"
-  [ "$codigo" = "200" ] && break
-  echo "  /api/saude respondeu $codigo (tentativa $tentativa de 20); aguardando 5 s"
+  corpo="$(curl -s --max-time 20 -w '\n%{http_code}' "$base/api/saude" 2>/dev/null)"
+  codigo="${corpo##*$'\n'}"
+  versao="$(printf '%s' "$corpo" | sed -n 's/.*"versao":"\([^"]*\)".*/\1/p')"
+  if [ "$codigo" = "200" ] && { [ -z "${RASTRU_VERSAO_ESPERADA+x}" ] || [ "$versao" = "$RASTRU_VERSAO_ESPERADA" ]; }; then
+    saudavel=sim
+    break
+  fi
+  echo "  /api/saude respondeu $codigo, versão '$versao' (tentativa $tentativa de 20); aguardando 5 s"
   sleep 5
 done
-[ "$codigo" = "200" ] || falhar "GET /api/saude não chegou a 200 (último: $codigo)."
-echo "  ok: GET /api/saude 200"
+if [ "$saudavel" != "sim" ]; then
+  [ -z "${RASTRU_VERSAO_ESPERADA+x}" ] && falhar "GET /api/saude não chegou a 200 (último: $codigo)."
+  falhar "GET /api/saude não chegou a 200 com a versão '$RASTRU_VERSAO_ESPERADA' (último: $codigo, versão '$versao')."
+fi
+echo "  ok: GET /api/saude 200, versão '$versao'"
 
 for caminho in / /pedidos; do
   corpo="$(curl -s --max-time 20 -w '\n%{http_code}' "$base$caminho" 2>/dev/null)"

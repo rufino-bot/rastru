@@ -40,5 +40,9 @@ COPY db/seed.sql db/seed-demo.sql db/massa-vitrine.sql sql/db/
 COPY db/migracoes/ sql/db/migracoes/
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
+# A versao que o GET /api/saude devolve (o deploy passa o SHA do commit). Fica depois dos COPY para um
+# valor novo nao invalidar o cache das camadas anteriores.
+ARG VERSAO=local
+ENV RASTRU_VERSAO=$VERSAO
 USER $APP_UID
 ENTRYPOINT ["dotnet", "Rastreamento.Api.dll"]

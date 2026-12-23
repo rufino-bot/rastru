@@ -29,6 +29,37 @@ public class SaudeEndpointsTests
   }
 
   [Fact]
+  public async Task Saude_diz_a_versao_configurada()
+  {
+    using var fabrica = FabricaComVersao("abc123");
+
+    var resposta = await fabrica.CreateClient().GetAsync("/api/saude");
+
+    using var corpo = JsonDocument.Parse(await resposta.Content.ReadAsStringAsync());
+    Assert.Equal("abc123", corpo.RootElement.GetProperty("versao").GetString());
+  }
+
+  [Theory]
+  [InlineData(null)]
+  [InlineData("")]
+  public async Task Saude_sem_versao_configurada_diz_dev(string? configurada)
+  {
+    using var fabrica = FabricaComVersao(configurada);
+
+    var resposta = await fabrica.CreateClient().GetAsync("/api/saude");
+
+    using var corpo = JsonDocument.Parse(await resposta.Content.ReadAsStringAsync());
+    Assert.Equal("dev", corpo.RootElement.GetProperty("versao").GetString());
+  }
+
+  private static WebApplicationFactory<Program> FabricaComVersao(string? versao) =>
+      new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+          b.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
+          {
+            ["RASTRU_VERSAO"] = versao,
+          })));
+
+  [Fact]
   public async Task Saude_sem_banco_responde_503_sem_detalhe()
   {
     using var fabrica = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -44,6 +75,7 @@ public class SaudeEndpointsTests
     var texto = await resposta.Content.ReadAsStringAsync();
     using var corpo = JsonDocument.Parse(texto);
     Assert.Equal("indisponivel", corpo.RootElement.GetProperty("status").GetString());
+    Assert.Equal("dev", corpo.RootElement.GetProperty("versao").GetString());
     Assert.DoesNotContain("localhost", texto);
     Assert.DoesNotContain("SqlException", texto);
     Assert.DoesNotContain("Exception", texto);
