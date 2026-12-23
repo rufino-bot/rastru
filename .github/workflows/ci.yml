@@ -13,6 +13,9 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # Os três padrões e o `ready_for_review`: o teste do gatilho temporário do deploy.yml passa em PR
+    # rascunho e tem de rodar de novo quando o PR fica pronto.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -99,6 +102,9 @@ jobs:
 
       # Antes de tudo porque leva segundos: não precisa da imagem, só do `docker compose config`.
       - name: Testes dos scripts de deploy
+        env:
+          # Vazio no push na main, que vale como "não é rascunho".
+          PR_RASCUNHO: ${{ github.event.pull_request.draft }}
         run: bash deploy/testes/rodar.sh
 
       # O Docker Hub responde 429 de vez em quando: as duas imagens de terceiros do Compose são baixadas

@@ -1,0 +1,293 @@
+# CD da HML. Dispara quando o CI de um push na main termina verde (`workflow_run`) e por botão
+# (`workflow_dispatch`: publicar, voltar para um SHA ou recriar o banco da HML). Os dois gatilhos só passam a
+# existir quando este arquivo está na main.
+# O job `publicar` escolhe o commit mais novo da main com o CI verde (ou o SHA pedido), garante a imagem dele
+# no GHCR, monta os segredos do Environment `hml`, publica na VPS por SSH (deploy/enviar.sh) e confere de
+# fora (deploy/verificar.sh). O `conferir-log` procura os segredos no log do `publicar`.
+# Os scripts chamados depois da escolha do commit são os daquele commit, como a imagem e o Compose.
+name: Deploy HML
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: publicar, ou recriar o banco da HML (apaga os dados)
+        type: choice
+        options: [publicar, recriar]
+        default: publicar
+        required: true
+      sha:
+        description: Commit a publicar, com os 40 caracteres. Vazio é o mais novo da main com o CI verde.
+        type: string
+        required: false
+      confirmacao:
+        description: Para recriar, digite RECRIAR
+        type: string
+        required: false
+
+permissions: {}
+
+# Com o shell declarado, o `run:` roda com `-eo pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # O `conferir-log` acha este job pelo nome.
+  publicar:
+    # O `workflow_run` também vem de CI vermelho e de PR de fork com uma branch chamada main.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: hml
+    # No job, e não no workflow: uma execução pulada não ocupa a fila. O deploy em andamento termina.
+    concurrency:
+      group: deploy-hml
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    steps:
+      - name: Confirmação do recriar
+        id: confirmacao
+        if: github.event_name == 'workflow_dispatch' && inputs.acao == 'recriar'
+        env:
+          CONFIRMACAO: ${{ inputs.confirmacao }}
+        run: |
+          if [ "$CONFIRMACAO" != RECRIAR ]; then
+            echo "::error::Recriar apaga o banco da HML: digite RECRIAR no campo de confirmação."
+            exit 1
+          fi
+
+      # Todo o histórico, para escolher o commit e voltar a ele. Só as actions oficiais do GitHub.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Commit a publicar
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA_PEDIDO: ${{ inputs.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            sha="$GITHUB_SHA"
+          elif [ -n "$SHA_PEDIDO" ]; then
+            sha="$(bash deploy/resolver-commit.sh "$SHA_PEDIDO")"
+          else
+            sha="$(bash deploy/resolver-commit.sh)"
+          fi
+          git checkout --quiet --detach "$sha"
+          if [ ! -f deploy/enviar.sh ]; then
+            echo "::error::O commit $sha é anterior ao deploy automático (não tem deploy/enviar.sh): escolha um mais novo."
+            exit 1
+          fi
+          echo "Publicando o commit $sha."
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # Antes de o Caddy gastar tentativa no Let's Encrypt. O `-A` é necessário: sem ele o `getent` esconde
+      # o AAAA numa máquina sem IPv6, como o runner; com ele, um nome só com A volta como `::ffff:`.
+      - name: DNS do domínio
+        id: dns
+        env:
+          DOMINIO: ${{ vars.RASTRU_DOMINIO_HML }}
+          VPS_IP: ${{ vars.VPS_IP }}
+        run: |
+          if [ -z "$DOMINIO" ] || [ -z "$VPS_IP" ]; then
+            echo "::error::Faltam as variáveis RASTRU_DOMINIO_HML e VPS_IP no Environment hml."
+            exit 1
+          fi
+          ipv4="$({ getent -A ahostsv4 "$DOMINIO" || true; } | awk '{ print $1 }' | sort -u | paste -sd ' ' -)"
+          ipv6="$({ getent -A ahostsv6 "$DOMINIO" || true; } | awk '$1 !~ /^::ffff:/ { print $1 }' | sort -u | paste -sd ' ' -)"
+          echo "$DOMINIO: A = '$ipv4', AAAA = '$ipv6'; esperado só o A $VPS_IP."
+          falhou=nao
+          if [ "$ipv4" != "$VPS_IP" ]; then
+            echo "::error::O registro A de $DOMINIO é '$ipv4' e tem de ser só $VPS_IP: ajuste no registro.br (e a variável VPS_IP) e espere propagar."
+            falhou=sim
+          fi
+          if [ -n "$ipv6" ]; then
+            echo "::error::$DOMINIO tem registro AAAA ($ipv6): apague-o no registro.br; a HML atende só por IPv4."
+            falhou=sim
+          fi
+          [ "$falhou" = nao ]
+
+      # A tag é o SHA do commit: a que já existe não é reconstruída, para o rollback voltar à mesma imagem.
+      - name: Imagem no GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGEM: ghcr.io/rufino-bot/rastru:${{ steps.commit.outputs.sha }}
+          VERSAO: ${{ steps.commit.outputs.sha }}
+        run: |
+          trap 'docker logout ghcr.io >/dev/null || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          existe=''
+          for tentativa in 1 2 3 4 5; do
+            if saida="$(docker manifest inspect "$IMAGEM" 2>&1)"; then
+              existe=sim
+              break
+            fi
+            # Só a resposta de "não há" autoriza construir: um erro de rede não pode sobrescrever a tag.
+            # O `denied` entra porque pode ser a resposta para um pacote que ainda não existe; se for falta
+            # de permissão, o push falha logo adiante.
+            if grep -qiE 'manifest unknown|no such manifest|name unknown|not found|denied' <<< "$saida"; then
+              existe=nao
+              break
+            fi
+            echo "Consulta ao GHCR falhou (tentativa $tentativa de 5): $saida" >&2
+            sleep $((tentativa * 10))
+          done
+          case "$existe" in
+            sim) echo "A imagem $IMAGEM já existe: não é reconstruída." ;;
+            nao)
+              docker build --build-arg "VERSAO=$VERSAO" -t "$IMAGEM" .
+              docker push "$IMAGEM"
+              ;;
+            *)
+              echo "::error::Não consegui saber se a imagem $IMAGEM existe no GHCR."
+              exit 1
+              ;;
+          esac
+          docker logout ghcr.io
+          # A VPS baixa sem senha: a consulta abaixo usa uma configuração do Docker vazia.
+          anonimo="$(mktemp -d)"
+          for tentativa in 1 2 3; do
+            if DOCKER_CONFIG="$anonimo" docker manifest inspect "$IMAGEM" >/dev/null; then
+              exit 0
+            fi
+            sleep $((tentativa * 10))
+          done
+          echo "::error::A imagem não pode ser baixada sem login. Torne o pacote 'rastru' público no GitHub (deploy/LEIAME.md, seção do primeiro deploy) e rode de novo."
+          exit 1
+
+      # A chave colada do Windows vem com CR e sem a quebra final, e o OpenSSH recusa as duas coisas.
+      - name: Segredos e chave
+        id: segredos
+        env:
+          SA_SENHA: ${{ secrets.SA_SENHA }}
+          LOGIN_SENHA: ${{ secrets.LOGIN_SENHA }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+          SENHA_ADMIN: ${{ secrets.SENHA_ADMIN }}
+          SENHA_PCP: ${{ secrets.SENHA_PCP }}
+          SENHA_OPERADOR: ${{ secrets.SENHA_OPERADOR }}
+          SENHA_MOVIMENTADOR: ${{ secrets.SENHA_MOVIMENTADOR }}
+          SENHA_SEPARADOR: ${{ secrets.SENHA_SEPARADOR }}
+          SENHA_QUALIDADE: ${{ secrets.SENHA_QUALIDADE }}
+          SENHA_GESTAO: ${{ secrets.SENHA_GESTAO }}
+          SSH_CHAVE: ${{ secrets.SSH_CHAVE }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_CHAVE" ] || [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Faltam os segredos SSH_CHAVE e SSH_KNOWN_HOSTS no Environment hml."
+            exit 1
+          fi
+          umask 077
+          pasta="$RUNNER_TEMP/rastru-deploy"
+          mkdir -p "$pasta"
+          printf '%s\n' "${SSH_CHAVE//$'\r'/}" > "$pasta/chave"
+          printf '%s\n' "${SSH_KNOWN_HOSTS//$'\r'/}" > "$pasta/known_hosts"
+          bash deploy/montar-segredos.sh "$pasta/segredos"
+
+      - name: Publica na VPS
+        id: publicar
+        env:
+          RASTRU_IMAGEM: ghcr.io/rufino-bot/rastru:${{ steps.commit.outputs.sha }}
+          RASTRU_DOMINIO_HML: ${{ vars.RASTRU_DOMINIO_HML }}
+          VPS_IP: ${{ vars.VPS_IP }}
+          RECRIAR: ${{ github.event_name == 'workflow_dispatch' && inputs.acao == 'recriar' }}
+        run: |
+          pasta="$RUNNER_TEMP/rastru-deploy"
+          export RASTRU_SSH_CHAVE="$pasta/chave" RASTRU_SSH_KNOWN_HOSTS="$pasta/known_hosts"
+          opcao=()
+          if [ "$RECRIAR" = true ]; then
+            opcao=(--recriar)
+          fi
+          bash deploy/enviar.sh "deploy@$VPS_IP" "$pasta/segredos" "${opcao[@]}"
+
+      - name: Verifica de fora
+        env:
+          RASTRU_VERSAO_ESPERADA: ${{ steps.commit.outputs.sha }}
+          RASTRU_DOMINIO_HML: ${{ vars.RASTRU_DOMINIO_HML }}
+        run: bash deploy/verificar.sh "https://$RASTRU_DOMINIO_HML"
+
+      # A última linha que este passo escreve é o que diz ao `conferir-log` que o log está inteiro. O nome do
+      # job vem da variável, para a frase só existir no log quando o passo de fato rodou.
+      - name: Apaga segredos e chave
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/rastru-deploy"
+          echo "== fim do job $GITHUB_JOB"
+
+  conferir-log:
+    needs: publicar
+    if: always() && needs.publicar.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: hml
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Baixa o log do job publicar
+        id: log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          log="$RUNNER_TEMP/publicar.log"
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          for tentativa in 1 2 3 4 5 6; do
+            job="$(gh api "$jobs" --jq '.jobs[] | select(.name == "publicar") | "\(.id) \(.conclusion) \(.steps | length)"')" || job=''
+            read -r id conclusao passos <<< "$job" || true
+            # Cancelado na fila: não rodou passo nenhum, então não há log nem segredo em uso.
+            if [ "$conclusao" = cancelled ] && [ "$passos" = 0 ]; then
+              echo "O job publicar foi cancelado antes de começar: não há log para conferir."
+              exit 0
+            fi
+            if [ -n "$id" ] && gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$log" &&
+              grep -qF '== fim do job publicar' "$log"; then
+              echo "conferir=sim" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "O log completo ainda não veio (tentativa $tentativa de 6)."
+            if [ "$tentativa" -lt 6 ]; then
+              sleep 10
+            fi
+          done
+          echo "::error::Não consegui o log completo do job publicar: ele não foi conferido. Rode de novo este job."
+          exit 1
+
+      - name: Procura os segredos no log
+        if: steps.log.outputs.conferir == 'sim'
+        env:
+          SA_SENHA: ${{ secrets.SA_SENHA }}
+          LOGIN_SENHA: ${{ secrets.LOGIN_SENHA }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+          SENHA_ADMIN: ${{ secrets.SENHA_ADMIN }}
+          SENHA_PCP: ${{ secrets.SENHA_PCP }}
+          SENHA_OPERADOR: ${{ secrets.SENHA_OPERADOR }}
+          SENHA_MOVIMENTADOR: ${{ secrets.SENHA_MOVIMENTADOR }}
+          SENHA_SEPARADOR: ${{ secrets.SENHA_SEPARADOR }}
+          SENHA_QUALIDADE: ${{ secrets.SENHA_QUALIDADE }}
+          SENHA_GESTAO: ${{ secrets.SENHA_GESTAO }}
+        run: |
+          codigo=0
+          bash deploy/procurar-segredos.sh "$RUNNER_TEMP/publicar.log" || codigo=$?
+          if [ "$codigo" -eq 1 ]; then
+            echo "::error::O log do job publicar tem segredo (os nomes estão acima). Troque cada um deles (deploy/LEIAME.md, seção de trocar senha) e apague o log desta execução."
+          elif [ "$codigo" -ne 0 ]; then
+            echo "::error::O log não foi conferido (veja a mensagem acima)."
+          fi
+          exit "$codigo"
