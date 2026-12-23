@@ -7,8 +7,10 @@ networks:
   rastru:
     ipam:
       config:
-        # Sub-rede fixa: é a única rede em que a API confia para ler o X-Forwarded-For (ProxyReverso__Rede).
+        # O Caddy tem IP fixo, e a API só confia nele para ler o X-Forwarded-For (ProxyReverso__Rede). Os outros
+        # contêineres saem da faixa de cima (ip_range), então o IP do Caddy nunca é tomado por outro.
         - subnet: 172.30.0.0/24
+          ip_range: 172.30.0.128/25
 
 volumes:
   mssql:
@@ -43,8 +45,8 @@ services:
     env_file:
       - ${RASTRU_SEGREDOS:-.}/hml.env
     environment:
-      # A rede descrita na chave "networks" acima: só ela é confiável para o X-Forwarded-For.
-      ProxyReverso__Rede: 172.30.0.0/24
+      # O IP fixo do Caddy, e só ele, é confiável para o X-Forwarded-For.
+      ProxyReverso__Rede: 172.30.0.10/32
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -68,6 +70,8 @@ services:
     restart: unless-stopped
     environment:
       RASTRU_DOMINIO_HML: ${RASTRU_DOMINIO_HML:?defina RASTRU_DOMINIO_HML}
+      # O publicar.sh põe aqui o resumo do Caddyfile: arquivo mudado recria o contêiner.
+      RASTRU_CADDYFILE_SHA: ${RASTRU_CADDYFILE_SHA:-}
     ports:
       - "${RASTRU_PORTA_HTTP:-80}:80"
       - "${RASTRU_PORTA_HTTPS:-443}:443"
@@ -78,4 +82,6 @@ services:
       - caddy_config:/config
     depends_on:
       - api-hml
-    networks: [rastru]
+    networks:
+      rastru:
+        ipv4_address: 172.30.0.10

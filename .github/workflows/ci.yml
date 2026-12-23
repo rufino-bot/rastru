@@ -99,8 +99,8 @@ jobs:
       - name: Testes dos scripts de deploy
         run: bash deploy/testes/rodar.sh
 
-      # O Docker Hub responde 429 de vez em quando, e o `up` do `subir-local.sh` não tenta de novo: as duas
-      # imagens de terceiros do Compose são baixadas antes, com algumas tentativas e pausa.
+      # O Docker Hub responde 429 de vez em quando: as duas imagens de terceiros do Compose são baixadas
+      # antes, com algumas tentativas e pausa.
       - name: Imagens de terceiros
         run: |
           for imagem in mcr.microsoft.com/mssql/server:2022-latest caddy:2; do
