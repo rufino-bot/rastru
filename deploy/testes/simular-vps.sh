@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # A VPS simulada do CI (job `vps`): prepara ESTA máquina como se fosse a VPS e faz nela um deploy inteiro, por
 # SSH em 127.0.0.1:  bash deploy/testes/simular-vps.sh <tar-da-imagem rastru:simulada>
+# O tar recebido é APAGADO depois do `docker load`, para sobrar disco.
 # ELE DESMONTA A MÁQUINA EM QUE RODA (usuários, SSH, firewall, swap, Docker). Só roda no GitHub Actions, numa
 # máquina descartável, ou com RASTRU_SIMULAR_VPS=sim. Espera um Ubuntu 24.04 com systemd, sudo sem senha,
-# openssh-server ligado e sem Docker.
+# openssh-server ligado, sem Docker e sem swap.
 # Um caso por linha `ok:`, parando no primeiro que falhar. O último procura os segredos na saída inteira dos
 # outros, e por isso eles rodam num bash à parte, atrás de um tee.
 set -euo pipefail
@@ -73,6 +74,16 @@ conteiner_da_api() { sudo docker inspect --format '{{.Id}} {{.Config.Image}} {{.
 # O retrato do que há em /opt/rastru: o inode e o ctime mudam quando o tar regrava um arquivo.
 retrato() { sudo find /opt/rastru -printf '%p %y %m %s %i %C@\n' | sort; }
 
+# O swap de uma VPS nova é o preparo quem cria: /swapfile ligado, de 2 GB, com uma linha no fstab.
+conferir_o_swap() {
+  local tamanho linhas
+  swapon --show=NAME --noheadings | grep -qx /swapfile || falhar "o /swapfile não está ligado"
+  tamanho="$(stat -c %s /swapfile)"
+  [ "$tamanho" -eq $((2 * 1024 * 1024 * 1024)) ] || falhar "o /swapfile tem $tamanho bytes, e não 2 GB"
+  linhas="$(grep -cE '^[[:space:]]*/swapfile[[:space:]]' /etc/fstab || true)"
+  [ "$linhas" -eq 1 ] || falhar "o fstab tem $linhas linhas do /swapfile, e não 1"
+}
+
 # Um deploy que tem de falhar no passo dado, sem tirar do ar o que estava. $1 é o passo; o resto, o comando.
 deploy_que_quebra() {
   local passo="$1" antes
@@ -97,8 +108,11 @@ casos() {
 
   caso "o preparo roda duas vezes"
   ssh-keygen -q -t ed25519 -N '' -C simulacao -f "$t/chave"
+  [ -z "$(swapon --show --noheadings)" ] || falhar "já há swap antes do preparo, e a criação não seria exercitada"
   sudo bash "$deploy/preparar-vps.sh" "$ip" "$t/chave.pub"
+  conferir_o_swap
   sudo bash "$deploy/preparar-vps.sh" "$ip" "$t/chave.pub" | tee "$t/preparo.log"
+  conferir_o_swap
   grep "^${ip//./\\.} ssh-ed25519 " "$t/preparo.log" > "$t/known_hosts" || falhar "o preparo não imprimiu a linha do known_hosts"
   passou
 
@@ -216,10 +230,15 @@ caso_atual="nenhum segredo na saida"
 echo "== $caso_atual"
 trap ao_sair EXIT
 grep -q '^Publicado: ' "$log" || falhar "o log não tem a saída dos casos"
+codigo=0
 (
   set -a
   # shellcheck source=/dev/null
   . "$trabalho/segredos.env"
   bash "$deploy/procurar-segredos.sh" "$log"
-) || falhar "há segredo na saída (os nomes estão acima)"
-passou
+) || codigo=$?
+case "$codigo" in
+  0) passou ;;
+  1) falhar "há segredo na saída (os nomes estão acima)" ;;
+  *) falhar "não deu para procurar os segredos na saída (o motivo está acima)" ;;
+esac

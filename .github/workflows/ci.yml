@@ -147,7 +147,7 @@ jobs:
           docker build --build-arg VERSAO=simulada -t rastru:simulada .
           docker save -o "$RUNNER_TEMP/rastru.tar" rastru:simulada
 
-      # Uma VPS nova tem o SSH ligado, só os repositórios do Ubuntu e nenhum Docker.
+      # Uma VPS nova tem o SSH ligado, só os repositórios do Ubuntu, nenhum Docker e nenhum swap.
       - name: Deixa o runner como uma VPS nova
         run: |
           sudo apt-get update
@@ -166,6 +166,18 @@ jobs:
           sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
           if command -v docker || command -v dockerd; then
             echo "Sobrou um Docker no runner." >&2
+            exit 1
+          fi
+          # O runner traz swap próprio: com ele, o preparo não passaria pela criação do /swapfile.
+          arquivos="$(swapon --show=NAME --noheadings)"
+          sudo swapoff -a
+          for arquivo in $arquivos; do
+            if [ -f "$arquivo" ]; then sudo rm -f "$arquivo"; fi
+          done
+          sudo sed -i -E '/^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/d' /etc/fstab
+          sudo rm -f /swapfile
+          if [ -n "$(swapon --show --noheadings)" ]; then
+            echo "Sobrou swap no runner." >&2
             exit 1
           fi
 
