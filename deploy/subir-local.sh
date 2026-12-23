@@ -79,7 +79,7 @@ echo "Subindo a API e o Caddy..."
 
 echo "Copiando a CA local do Caddy..."
 raiz_ca=""
-for tentativa in $(seq 1 30); do
+for _ in $(seq 1 30); do
   if "${compose[@]}" cp caddy:/data/caddy/pki/authorities/local/root.crt "$local_dir/caddy-raiz.crt" >/dev/null 2>&1; then
     raiz_ca="$local_dir/caddy-raiz.crt"
     break

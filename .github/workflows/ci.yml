@@ -95,6 +95,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Antes de tudo porque leva segundos: não precisa da imagem, só do `docker compose config`.
+      - name: Testes dos scripts de deploy
+        run: bash deploy/testes/rodar.sh
+
       # O Docker Hub responde 429 de vez em quando, e o `up` do `subir-local.sh` não tenta de novo: as duas
       # imagens de terceiros do Compose são baixadas antes, com algumas tentativas e pausa.
       - name: Imagens de terceiros
