@@ -94,8 +94,8 @@ ssh root@$IP
 
 Na primeira conexão o SSH mostra a impressão digital (`SHA256:...`) da máquina. Para conferir que é a sua VPS, rode no
 **console do provedor** `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` e compare antes de responder `yes`. Alguns
-provedores mandam **trocar a senha de root** neste primeiro login (e o `scp` falharia antes disso): troque, guarde a nova e
-saia com `exit`.
+provedores mandam **trocar a senha de root** neste primeiro login (e o `scp` falharia antes disso): troque e guarde a nova.
+Em qualquer caso, saia com `exit` antes do próximo passo.
 
 Leve os dois arquivos para a VPS:
 
@@ -126,8 +126,8 @@ bash rastru-preparar-vps.sh 203.0.113.7 rastru-chaves.pub
 ```
 
 (Se o provedor entregar um usuário comum com `sudo` em vez de root, use esse usuário no `scp` e no `ssh`, e ponha `sudo`
-na frente deste comando e do `ss`. Os arquivos ficam na pasta dele, e não em `/root`, e o comando de desfazer abaixo vira
-`sudo rm ... && sudo systemctl ...`.)
+na frente de todo comando que esta seção manda rodar na VPS como root (o preparo, o `ss`, o `systemctl`, o desfazer do SSH,
+nas duas metades do `&&`, e o `reboot`). Os arquivos ficam na pasta dele, e não em `/root`.)
 
 O que esperar:
 
