@@ -19,7 +19,7 @@ re-decida algo que já está resolvido lá sem perguntar antes.
 - **Frontend**: React + TypeScript (Vite), responsivo/mobile-first (uso em Android via navegador, sem PWA offline no MVP — o PWA mínimo para notificação push, sem cache de API, é a Fase 3C de `specs/06-roadmap-mvp.md`)
 - **Banco**: SQL Server, numa VPS paga com domínio próprio
 - **Auth**: login próprio (usuário/senha) + JWT, com perfis (Operador, Separador, Movimentador, PCP, Qualidade, Gestão, Administrador — o Movimentador passa a existir na Fase 3, e o Separador é o Almoxarifado renomeado na Fase 4)
-- **CI/CD**: CI no GitHub Actions (`.github/workflows/ci.yml`) desde 2026-11-25; imagem única de container e Compose com Caddy (parte 2, `Dockerfile` e `deploy/`) verificados no job `imagem` do CI; CD (HML e PRD) em desenho — ver `docs/superpowers/specs/2026-11-25-ci-cd-design.md`
+- **CI/CD**: CI no GitHub Actions (`.github/workflows/ci.yml`) desde 2026-11-25; imagem única de container e Compose com Caddy (parte 2, `Dockerfile` e `deploy/`) verificados no job `imagem` do CI; CD da HML (parte 3, `deploy.yml`, passo a passo em `deploy/LEIAME.md`) construído, ainda não publicado; PRD em desenho — ver `docs/superpowers/specs/2026-11-25-ci-cd-design.md`
 
 ## Mapa da pasta `specs/`
 
@@ -120,8 +120,8 @@ plano e PR próprios e nesta ordem — **CI**; **aplicação pronta para contain
 usuário decidir). A **parte 1 (CI)** foi concluída e mesclada em 2026-11-25 (rufino-bot/rastru#42), e a **parte 2 (aplicação
 pronta para container)** em 2026-11-26 (rufino-bot/rastru#43; plano `docs/superpowers/plans/2026-11-25-cicd-parte-2-container.md`):
 o `Dockerfile`, o SPA servido pela API, o `GET /api/saude`, o `ForwardedHeaders`, as migrações versionadas, o `banco preparar`
-e os comandos de senha, a massa de vitrine, o `deploy/` e o job `imagem`. A seguinte é a **parte 3 (HML no ar)**, que depende
-de o usuário contratar a VPS. A **6B continua depois** delas. A decisão reabre o "CI/CD fora do MVP" que a seção «CI/CD» de
+e os comandos de senha, a massa de vitrine, o `deploy/` e o job `imagem`. A seguinte é a **parte 3 (HML no ar)**, **construída,
+ainda não publicada** (2026-12-23): depende de o usuário contratar a VPS. A **6B continua depois** delas. A decisão reabre o "CI/CD fora do MVP" que a seção «CI/CD» de
 `specs/03-arquitetura-tecnica.md` trazia, e a exceção também está escrita em `specs/06-roadmap-mvp.md`.
 
 ## Como este projeto executa plano — o gate de review não é opcional
@@ -1231,7 +1231,7 @@ Frontend: ainda não criado (Fase 1 em diante).
 
 O workflow `.github/workflows/ci.yml` (nome `CI`, desde 2026-11-25; spec
 `docs/superpowers/specs/2026-11-25-ci-cd-design.md`, seção 4) roda em todo PR para a `main` e em todo push na `main`,
-com três jobs em paralelo e sem segredo algum:
+com quatro jobs em paralelo e sem segredo algum:
 
 - **`backend`**: instala o .NET 10, prepara o banco com `bash scripts/banco-de-teste` (o mesmo script que o
   `scripts/backend-na-nuvem` chama: sobe o `sqlserver` do `docker-compose.yml`, cria o banco `Rastreamento` e aplica o
@@ -1239,18 +1239,22 @@ com três jobs em paralelo e sem segredo algum:
   `dotnet build Rastreamento.slnx -warnaserror` e `dotnet test Rastreamento.slnx -m:1`, e publica os `.trx` como o
   artefato `resultados-do-backend`.
 - **`front`**: em `web/`, `npm ci`, `npm test -- --run --maxWorkers=2` e `npm run build` (Node 22).
-- **`imagem`** (parte 2 do CI/CD; `ubuntu-24.04`, 30 min, `permissions: contents: read`, sem segredo): baixa antes, com até
+- **`imagem`** (parte 2 do CI/CD; `ubuntu-24.04`, 30 min, `permissions: contents: read`, sem segredo): roda antes os testes
+  dos scripts de deploy (`bash deploy/testes/rodar.sh`, com `shellcheck`); baixa, com até
   cinco tentativas e pausa crescente, as duas imagens de terceiros do Compose (`mcr.microsoft.com/mssql/server:2022-latest` e
-  `caddy:2`), porque o Docker Hub responde 429 de vez em quando e o `up` do `subir-local.sh` não tenta de novo; depois roda
+  `caddy:2`), porque o Docker Hub responde 429 de vez em quando (o `publicar.sh`, que o `subir-local.sh` chama, também tenta o `pull`
+  cinco vezes); depois roda
   `bash deploy/subir-local.sh`, que constrói a imagem do `Dockerfile`, sobe o SQL Server, prepara o banco novo da HML **com
   a massa de vitrine** (`banco preparar`, `Banco__Vitrine=true`), sobe a API e o Caddy com TLS local e roda a verificação
   C13 (`deploy/verificar.sh`). Em falha, chama `bash deploy/subir-local.sh --logs`, e **sempre** termina com
   `bash deploy/subir-local.sh --derrubar` (contêineres, volumes e `deploy/local/`). Prova, portanto, que a imagem constrói,
   que o banco novo nasce com a vitrine e que a C13 passa contra o Compose de verdade.
+- **`vps`** (parte 3; `ubuntu-24.04`, 30 min, sem segredo): deixa o runner como uma VPS nova e roda o
+  `deploy/testes/simular-vps.sh` (preparo, deploy por SSH, deploy que falha e recriar). **Não** é check obrigatório.
 
-Os três jobs, `backend`, `front` e `imagem`, são **check obrigatório da `main`** desde 2026-11-26, configurados pelo
+Os três jobs `backend`, `front` e `imagem` são **check obrigatório da `main`** desde 2026-11-26, configurados pelo
 usuário em Settings → Rules/Branches depois do merge do PR rufino-bot/rastru#43. Renomear um job quebra essa proteção em silêncio, então o nome só muda junto com a regra.
-Primeira execução: PR rufino-bot/rastru#42, em `44d209e` (2026-11-25), run https://github.com/rufino-bot/rastru/actions/runs/45679448031. O job `backend` ficou verde em 7 min 01 s (build com 0 avisos; Api 617, Application 1.335, Infrastructure 367, 0 falhas; a `Api.Tests` levou 5 min 7 s; artefato `resultados-do-backend` publicado) e o job `front`, verde em 2 min 23 s (2.425 testes em 147 arquivos; `npm run build` ok). Essa execução é anterior ao job `imagem`. Primeira execução do `imagem`: PR rufino-bot/rastru#43, em `36b6b9b` (2026-11-26), run https://github.com/rufino-bot/rastru/actions/runs/45811611394: os três jobs ficaram verdes, `backend` em 7 min 19 s, `front` em 1 min 54 s e `imagem` em 1 min 26 s (constrói a imagem do zero num `ubuntu-24.04` limpo, cria o banco novo, garante o login `rastru_hml`, passa os seis itens da C13 e o `--derrubar` limpa tudo).
+Primeira execução: PR rufino-bot/rastru#42, em `44d209e` (2026-11-25), run https://github.com/rufino-bot/rastru/actions/runs/45679448031. O job `backend` ficou verde em 7 min 01 s (build com 0 avisos; Api 617, Application 1.335, Infrastructure 367, 0 falhas; a `Api.Tests` levou 5 min 7 s; artefato `resultados-do-backend` publicado) e o job `front`, verde em 2 min 23 s (2.425 testes em 147 arquivos; `npm run build` ok). Essa execução é anterior ao job `imagem`. Primeira execução do `imagem`: PR rufino-bot/rastru#43, em `36b6b9b` (2026-11-26), run https://github.com/rufino-bot/rastru/actions/runs/45811611394: os três jobs ficaram verdes, `backend` em 7 min 19 s, `front` em 1 min 54 s e `imagem` em 1 min 26 s (constrói a imagem do zero num `ubuntu-24.04` limpo, cria o banco novo, garante o login `rastru_hml`, passa os seis itens da C13 e o `--derrubar` limpa tudo). Primeira execução verde dos quatro jobs: run https://github.com/rufino-bot/rastru/actions/runs/51400409274 (2026-12-23, `88b6f71`; `vps` em 8 min 48 s, `backend` em 6 min 45 s, `front` em 1 min 49 s, `imagem` em 1 min 40 s).
 
 **CI vermelho que passa ao rodar de novo é registrado, não só re-rodado**: o nome do teste e o link da execução vão
 para o ledger da fase em curso (seção 4 da spec). Há um flaky conhecido no front (`lembra o Setor cuja fila
@@ -1834,7 +1838,7 @@ middleware, antes do SPA e da guarda do `/api`, com `XForwardedFor | XForwardedP
 `KnownIPNetworks` (o `KnownProxies` e o loopback padrão são limpos: só a rede configurada é confiável). `Rede` vazia ou
 ausente: o middleware **não é registrado** e o cabeçalho é ignorado, como em desenvolvimento. O `ProxyReversoOptionsValidator`
 derruba a aplicação no startup com rede que não é CIDR ou com prefixo zero (`0.0.0.0/0`, `::/0`), que confiaria em todo
-mundo. A sub-rede vem do `deploy/compose.yaml`, e o Caddy manda `X-Forwarded-For` e `X-Forwarded-Proto`.
+mundo. A rede confiável vem do `deploy/compose.yaml` (só o IP do Caddy, `172.30.0.10/32`), e o Caddy manda `X-Forwarded-For` e `X-Forwarded-Proto`.
 Os testes são `ProxyReversoTests` (três) e `Aplicacao_nao_sobe_com_rede_do_proxy_invalida`. O risco que continua valendo
 para quem mexer nisso: **não** deixar `KnownProxies` e `KnownNetworks` limpos sem uma rede por cima (o exemplo da
 documentação para proxy que não é IIS faz isso) nem usar `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, que, segundo a

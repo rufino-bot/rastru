@@ -107,7 +107,10 @@ pressupõe uma só), deploy sem nenhum segundo de indisponibilidade, monitoramen
   contra as senhas do seed, **sem passar pelo login**. *Emenda do builder check:* a versão anterior desta chamada
   testava o login `admin/Admin@123` esperando 401, e isso não prova nada — `AutenticarUsuarioUseCase` responde 401 a conta
   trancada antes de conferir a senha, e cinco deploys seguidos, cada um contando uma falha, trancariam o `admin`; além
-  disso, só olhava um dos sete.
+  disso, só olhava um dos sete. *Emenda de 2026-12-23 (parte 3):* (a) o `conferir-senhas` roda dentro do deploy,
+  **antes** da troca do contêiner, e não depois: senha pública no banco impede a versão de ir ao ar; a verificação de fora
+  (`deploy/verificar.sh`) passou a ser só por HTTP. (b) O corpo do `GET /api/saude` ganhou `versao` (o SHA do commit), e a
+  verificação de fora exige a versão publicada. O repositório é público, então o SHA não revela nada.
 - **C14. Rota de saúde** `GET /api/saude`, anônima, que confere a conexão com o banco (sem detalhe do erro no corpo).
 - **C15. `ForwardedHeaders`** ligado com `KnownNetworks` **só** a sub-rede fixa da rede Docker do Compose (onde o Caddy
   mora) — nunca listas limpas nem `ASPNETCORE_FORWARDEDHEADERS_ENABLED` (o `CLAUDE.md` registra por quê). Fecha o item 2
@@ -270,10 +273,25 @@ verdade dos segredos). Volume nomeado para os dados do SQL Server.
   obrigatória, C18); **não** builda — usa a imagem que já está no GHCR; mesmos passos com o banco `Rastreamento_PRD`.
   Antes de migrar a PRD, um backup (seção 9).
 
+*Emendas de 2026-12-23 (parte 3, construída e ainda não publicada):*
+
+- **O que é publicado** é sempre o commit **mais novo** da `main` com o CI verde (ou o SHA pedido no rollback), e não o
+  commit do evento que disparou o workflow: dois CIs que terminem fora de ordem não fazem a HML andar para trás
+  (`deploy/resolver-commit.sh`).
+- A conferência das senhas (C13) roda **antes** do `up -d`, e a verificação de fora exige a versão (`versao` do
+  `/api/saude`).
+
 ### 7.3 DNS
 
 No registro.br, registros A (e AAAA se a VPS tiver IPv6) de `rastru.app.br` e `hml.rastru.app.br` para o IP da VPS. O
 Caddy só consegue o certificado depois disso; o `LEIAME` põe esse passo antes do primeiro deploy.
+
+*Emendas de 2026-12-23 (parte 3):*
+
+- **Só registro A, sem AAAA**, mesmo que a VPS tenha IPv6: a rede do Compose não tem IPv6, e todo cliente IPv6 cairia
+  numa partição só do rate limit do login. O `deploy.yml` recusa um nome com AAAA.
+- **A API confia só no IP fixo do Caddy** (`ProxyReverso__Rede: 172.30.0.10/32`), e não no `/24` da rede (muda a C15): o
+  gateway e os outros contêineres saem de `172.30.0.128/25`.
 
 ## 8. Partição (C23)
 

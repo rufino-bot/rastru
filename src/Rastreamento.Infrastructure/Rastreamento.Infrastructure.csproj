@@ -16,6 +16,11 @@
          Nem o SqlClient mais recente traz um Pkcs fora da faixa afetada. Sai quando a cadeia de
          dependências do EF Core/SqlClient passar a trazer um Pkcs corrigido. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <!-- Referência direta só para elevar o Bcl.Cryptography transitivo (System.IdentityModel.Tokens.Jwt ->
+         Microsoft.IdentityModel.Tokens, e também Microsoft.Data.SqlClient), que resolve para 10.0.2 e cai
+         no advisory GHSA-jhxf-6qff-p2jg (faixa afetada da linha 10: de 10.0.0 a 10.0.15; corrigido em
+         10.0.16). Sai quando essas cadeias passarem a trazer um Bcl.Cryptography corrigido. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <PropertyGroup>

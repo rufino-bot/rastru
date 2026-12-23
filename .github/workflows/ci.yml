@@ -1,7 +1,9 @@
-# CI do Rastru: build e suítes do backend e do front em todo PR para a main e em todo push na main, e o
-# job `imagem`, que constrói a imagem e sobe o Compose local. Os três rodam em paralelo.
-# Os três são check obrigatório da `main` (configurado pelo usuário em 2026-11-26) — renomear um deles
-# quebraria essa proteção em silêncio, então o nome só muda junto com ela.
+# CI do Rastru: build e suítes do backend e do front em todo PR para a main e em todo push na main, o
+# job `imagem`, que constrói a imagem e sobe o Compose local, e o job `vps`, que prepara o próprio runner
+# como se fosse a VPS e faz nele um deploy inteiro por SSH. Os quatro rodam em paralelo.
+# `backend`, `front` e `imagem` são check obrigatório da `main` (configurado pelo usuário em 2026-11-26) —
+# renomear um deles quebraria essa proteção em silêncio, então o nome só muda junto com ela. O `vps` não é
+# obrigatório.
 #
 # Sem segredo e sem gatilho que rode código de PR com token de escrita: o PR de fora roda com o token
 # só de leitura, e o banco de teste usa a senha de dev do `docker-compose.yml`, que já é pública no
@@ -11,6 +13,9 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # Os três padrões e o `ready_for_review`: o teste do gatilho temporário do deploy.yml passa em PR
+    # rascunho e tem de rodar de novo quando o PR fica pronto.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -95,8 +100,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # O Docker Hub responde 429 de vez em quando, e o `up` do `subir-local.sh` não tenta de novo: as duas
-      # imagens de terceiros do Compose são baixadas antes, com algumas tentativas e pausa.
+      # Antes de tudo porque leva segundos: não precisa da imagem, só do `docker compose config`.
+      - name: Testes dos scripts de deploy
+        env:
+          # Vazio no push na main, que vale como "não é rascunho".
+          PR_RASCUNHO: ${{ github.event.pull_request.draft }}
+        run: bash deploy/testes/rodar.sh
+
+      # O Docker Hub responde 429 de vez em quando: as duas imagens de terceiros do Compose são baixadas
+      # antes, com algumas tentativas e pausa.
       - name: Imagens de terceiros
         run: |
           for imagem in mcr.microsoft.com/mssql/server:2022-latest caddy:2; do
@@ -117,3 +129,68 @@ jobs:
       - name: Derruba tudo
         if: always()
         run: bash deploy/subir-local.sh --derrubar
+
+  # Ensaia a VPS inteira numa máquina descartável (o runner é uma VM com systemd): o preparo, o deploy por
+  # SSH, o deploy que falha e o "recriar". Os segredos nascem aleatórios no simular-vps.sh: nada vem do
+  # repositório nem do GitHub.
+  vps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # A imagem é construída com o Docker do runner e levada num tar para o Docker que o preparo instala.
+      - name: Constrói e guarda a imagem
+        run: |
+          docker build --build-arg VERSAO=simulada -t rastru:simulada .
+          docker save -o "$RUNNER_TEMP/rastru.tar" rastru:simulada
+
+      # Uma VPS nova tem o SSH ligado, só os repositórios do Ubuntu, nenhum Docker e nenhum swap.
+      - name: Deixa o runner como uma VPS nova
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server
+          sudo ssh-keygen -A
+          if ! systemctl is-active --quiet ssh.service && ! systemctl is-active --quiet ssh.socket; then
+            sudo systemctl enable --now ssh.socket
+          fi
+          sudo systemctl stop docker.socket docker containerd || true
+          pacotes="$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'docker*' 'containerd*' 'moby*' 2>/dev/null |
+            awk 'substr($1, 2, 1) == "i" { print $2 }')"
+          echo "Removendo: $pacotes"
+          # shellcheck disable=SC2086  # um argumento por pacote
+          sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y $pacotes
+          sudo rm -rf /var/lib/docker /var/lib/containerd /etc/docker /etc/containerd
+          sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
+          if command -v docker || command -v dockerd; then
+            echo "Sobrou um Docker no runner." >&2
+            exit 1
+          fi
+          # O runner traz swap próprio: com ele, o preparo não passaria pela criação do /swapfile.
+          arquivos="$(swapon --show=NAME --noheadings)"
+          sudo swapoff -a
+          for arquivo in $arquivos; do
+            if [ -f "$arquivo" ]; then sudo rm -f "$arquivo"; fi
+          done
+          sudo sed -i -E '/^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)/d' /etc/fstab
+          sudo rm -f /swapfile
+          if [ -n "$(swapon --show --noheadings)" ]; then
+            echo "Sobrou swap no runner." >&2
+            exit 1
+          fi
+
+      - name: Simula a VPS
+        run: bash deploy/testes/simular-vps.sh "$RUNNER_TEMP/rastru.tar"
+
+      # Nada de `docker compose config` nem `docker inspect` aqui: eles mostram os segredos.
+      - name: Logs
+        if: failure()
+        run: |
+          sudo docker ps -a || true
+          sudo docker compose -p rastru-deploy logs --no-color --tail 200 || true
+          sudo journalctl -u ssh -u docker --no-pager -n 100 || true
+          # Quem segura as portas: o runner pode ter serviço próprio nelas.
+          sudo ss -ltnp || true
+          df -h /
