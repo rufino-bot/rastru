@@ -63,6 +63,11 @@ jobs:
         env:
           CONFIRMACAO: ${{ inputs.confirmacao }}
         run: |
+          # O "Re-run" repete o que foi digitado da primeira vez: não vale como confirmação nova.
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo "::error::Um recriar não se repete pelo 'Re-run': comece uma execução nova pelo botão 'Run workflow'."
+            exit 1
+          fi
           if [ "$CONFIRMACAO" != RECRIAR ]; then
             echo "::error::Recriar apaga o banco da HML: digite RECRIAR no campo de confirmação."
             exit 1
@@ -79,6 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA_PEDIDO: ${{ inputs.sha }}
+          # O commit cujo CI disparou o deploy (vazio fora do `workflow_run`): se a lista de execuções do
+          # GitHub ainda não o mostra, o resolver espera em vez de publicar um mais velho.
+          RASTRU_SHA_DO_CI: ${{ github.event.workflow_run.head_sha }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             sha="$GITHUB_SHA"
@@ -123,6 +131,7 @@ jobs:
 
       # A tag é o SHA do commit: a que já existe não é reconstruída, para o rollback voltar à mesma imagem.
       - name: Imagem no GHCR
+        id: imagem
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGEM: ghcr.io/rufino-bot/rastru:${{ steps.commit.outputs.sha }}
@@ -131,21 +140,31 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null || true' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           existe=''
+          negadas=0
           for tentativa in 1 2 3 4 5; do
             if saida="$(docker manifest inspect "$IMAGEM" 2>&1)"; then
               existe=sim
               break
             fi
-            # Só a resposta de "não há" autoriza construir: um erro de rede não pode sobrescrever a tag.
-            # O `denied` entra porque pode ser a resposta para um pacote que ainda não existe; se for falta
-            # de permissão, o push falha logo adiante.
-            if grep -qiE 'manifest unknown|no such manifest|name unknown|not found|denied' <<< "$saida"; then
+            # Só a resposta de "não há" autoriza construir de imediato: qualquer outro erro não pode
+            # sobrescrever a tag que talvez exista.
+            if grep -qiE 'manifest unknown|no such manifest|name unknown' <<< "$saida"; then
               existe=nao
               break
             fi
-            echo "Consulta ao GHCR falhou (tentativa $tentativa de 5): $saida" >&2
-            sleep $((tentativa * 10))
+            if grep -qi 'denied' <<< "$saida"; then
+              negadas=$((negadas + 1))
+            fi
+            echo "O GHCR não respondeu se a imagem existe (tentativa $tentativa de 5): $saida" >&2
+            if [ "$tentativa" -lt 5 ]; then
+              sleep $((tentativa * 10))
+            fi
           done
+          # `denied` é também a resposta para um pacote que ainda não existe (o primeiro deploy): só vale
+          # como "não há" se as 5 tentativas disserem o mesmo. Se for falta de permissão, o push falha.
+          if [ -z "$existe" ] && [ "$negadas" -eq 5 ]; then
+            existe=nao
+          fi
           case "$existe" in
             sim) echo "A imagem $IMAGEM já existe: não é reconstruída." ;;
             nao)
@@ -222,6 +241,7 @@ jobs:
       # A última linha que este passo escreve é o que diz ao `conferir-log` que o log está inteiro. O nome do
       # job vem da variável, para a frase só existir no log quando o passo de fato rodou.
       - name: Apaga segredos e chave
+        id: limpeza
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/rastru-deploy"
@@ -247,9 +267,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           log="$RUNNER_TEMP/publicar.log"
-          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          execucao="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           for tentativa in 1 2 3 4 5 6; do
-            job="$(gh api "$jobs" --jq '.jobs[] | select(.name == "publicar") | "\(.id) \(.conclusion) \(.steps | length)"')" || job=''
+            # O publicar desta tentativa ou, num "Re-run" só deste job, o da anterior mais nova que o tenha.
+            # Um erro da consulta não passa para a anterior.
+            job=''
+            for n in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
+              job="$(gh api "$execucao/attempts/$n/jobs?per_page=100" --jq '.jobs[] | select(.name == "publicar") | "\(.id) \(.conclusion) \(.steps | length)"')" || { job=''; break; }
+              [ -z "$job" ] || break
+            done
             read -r id conclusao passos <<< "$job" || true
             # Cancelado na fila: não rodou passo nenhum, então não há log nem segredo em uso.
             if [ "$conclusao" = cancelled ] && [ "$passos" = 0 ]; then

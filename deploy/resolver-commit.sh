@@ -2,7 +2,10 @@
 # Diz qual commit publicar, escrevendo só o SHA completo na saída:  bash deploy/resolver-commit.sh [sha]
 # Sem argumento, o mais novo entre os 20 últimos da linha principal do origin/main com o CI verde. Com um SHA
 # (rollback), ele mesmo, se for um commit da main com o CI verde.
-# Roda dentro do repositório, com o histórico baixado. Ambiente: GITHUB_REPOSITORY e o token do `gh`.
+# Roda dentro do repositório, com o histórico baixado. Ambiente: GITHUB_REPOSITORY, o token do `gh` e,
+# opcional, RASTRU_SHA_DO_CI, o commit cujo CI verde disparou o deploy: sem argumento, se ele for mais novo que o
+# escolhido, a lista de execuções do GitHub está atrasada, e o script tenta de novo e falha se ela não o mostrar.
+# Os commits pulados vão para a saída de erro.
 # "CI verde": há execução do ci.yml daquele commit, por push, com sucesso. Falha na consulta para o script:
 # tomá-la por CI vermelho publicaria um commit mais velho.
 set -euo pipefail
@@ -42,10 +45,30 @@ fi
 
 # Numa variável antes do laço, para uma falha do git não passar por lista vazia.
 ultimos="$(git rev-list --first-parent --max-count=20 origin/main)"
-for sha in $ultimos; do
-  if ci_verde "$sha"; then
-    echo "$sha"
+disparou="${RASTRU_SHA_DO_CI-}"
+if [ -n "$disparou" ] && ! git merge-base --is-ancestor "$disparou" origin/main 2>/dev/null; then
+  disparou=''
+fi
+
+for tentativa in 1 2 3 4 5 6; do
+  # Sem substituição de comando: o `falhar` do ci_verde tem de encerrar o script, e não um subshell.
+  escolhido=''
+  for sha in $ultimos; do
+    if ci_verde "$sha"; then
+      escolhido="$sha"
+      break
+    fi
+    echo "Pulando o commit $sha: sem CI verde de um push na main." >&2
+  done
+  if [ -z "$disparou" ] ||
+    { [ -n "$escolhido" ] && git merge-base --is-ancestor "$disparou" "$escolhido"; }; then
+    [ -n "$escolhido" ] || falhar "nenhum dos 20 últimos commits da main está com o CI verde."
+    echo "$escolhido"
     exit 0
   fi
+  if [ "$tentativa" -lt 6 ]; then
+    echo "O CI do commit $disparou disparou o deploy e ainda não aparece na lista; tentativa $tentativa de 6." >&2
+    sleep 10
+  fi
 done
-falhar "nenhum dos 20 últimos commits da main está com o CI verde."
+falhar "o CI do commit $disparou disparou o deploy, mas ele ainda não aparece como verde na lista do GitHub. Rode de novo."

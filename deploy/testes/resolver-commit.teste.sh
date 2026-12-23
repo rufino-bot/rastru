@@ -37,10 +37,19 @@ printf '%s\n' "$url" >> "$FALSO_DIR/consultas"
 [[ $url == *event=push* && $url == *status=success* ]] || { echo 0; exit 0; }
 sha="${url#*head_sha=}"
 sha="${sha%%&*}"
+# Um commit em `atrasado` só aparece como verde depois da primeira consulta dele (a lista do GitHub atrasa).
+if grep -qxF "$sha" "$FALSO_DIR/atrasado" 2>/dev/null &&
+  [ "$(grep -c "head_sha=$sha&" "$FALSO_DIR/consultas")" -gt 1 ]; then
+  echo 1
+  exit 0
+fi
 if grep -qxF "$sha" "$FALSO_DIR/verdes"; then echo 1; else echo 0; fi
 FALSO
   chmod +x "$tmp/bin/gh"
+  printf '#!/bin/sh\necho x >> "%s/esperas"\n' "$tmp" > "$tmp/bin/sleep"
+  chmod +x "$tmp/bin/sleep"
   export FALSO_DIR="$tmp" PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=dono/repo
+  unset RASTRU_SHA_DO_CI
 }
 
 # A saída padrão vai para $saida (é o SHA, e nada mais) e a de erro para $erro.
@@ -136,6 +145,43 @@ erro_da_api() {
   recusa "consulta ao GitHub" "$a"
 }
 
+diz_o_que_pulou() {
+  preparar_caso
+  echo "$a" > "$tmp/verdes"
+  escolhe "$a"
+  [[ $erro == *"$b"* ]] || falhar "não citou o commit pulado: $erro"
+  [[ $erro != *"$a"* ]] || falhar "citou o commit escolhido como pulado: $erro"
+}
+
+# O `workflow_run` avisou que o CI de B passou, e a lista do GitHub ainda não sabe.
+lista_atrasada() {
+  local fora
+  preparar_caso
+  echo "$a" > "$tmp/verdes"
+  echo "$b" > "$tmp/atrasado"
+  RASTRU_SHA_DO_CI="$b" escolhe "$b"
+
+  rm "$tmp/atrasado" "$tmp/consultas" "$tmp/esperas"
+  export RASTRU_SHA_DO_CI="$b"
+  recusa "ainda não aparece"
+  [ "$(wc -l < "$tmp/esperas")" -eq 5 ] || falhar "não esperou 5 vezes"
+
+  # Nenhum verde ainda, nem o mais velho.
+  : > "$tmp/verdes"
+  recusa "ainda não aparece"
+
+  # O CI que disparou é o mais antigo (terminou por último), ou não é da main: não há o que esperar.
+  echo "$b" > "$tmp/verdes"
+  rm "$tmp/esperas"
+  RASTRU_SHA_DO_CI="$a" escolhe "$b"
+  git_de_teste checkout -q -b fora
+  fora="$(commit fora)"
+  RASTRU_SHA_DO_CI="$fora" escolhe "$b"
+  [ ! -e "$tmp/esperas" ] || falhar "esperou sem precisar"
+}
+
+caso "diz o que pulou" diz_o_que_pulou
+caso "lista de execucoes atrasada nao publica o anterior" lista_atrasada
 caso "ci do mais antigo termina por ultimo" ci_fora_de_ordem
 caso "o mais novo com ci vermelho nao sobe" mais_novo_vermelho
 caso "nenhum verde" nenhum_verde

@@ -69,20 +69,23 @@ PY
       falhar "passou --recriar com RECRIAR='$valor'"
     fi
   done
+  export GITHUB_RUN_ATTEMPT=1
   for valor in '' recriar 'RECRIAR ' sim; do
     CONFIRMACAO="$valor" rodar_passo confirmacao
     [ "$codigo" -ne 0 ] || falhar "aceitou a confirmação '$valor'"
   done
   CONFIRMACAO=RECRIAR rodar_passo confirmacao
   [ "$codigo" -eq 0 ] || falhar "recusou RECRIAR"
+  # "Re-run" de uma execução antiga repete o RECRIAR digitado: não pode apagar o banco de novo.
+  GITHUB_RUN_ATTEMPT=2 CONFIRMACAO=RECRIAR rodar_passo confirmacao
+  recusou_dizendo "execução nova"
 }
 
 sem_interpolacao() {
   fluxo <<'PY'
+# Nenhum `run:` precisa de `${{ }}`: o valor entra por `env:`. Proibir tudo evita a lista de contextos.
 for job, p in passos:
-    for expressao in re.findall(r"\$\{\{(.*?)\}\}", p.get("run", ""), re.S):
-        exigir(not re.search(r"\b(secrets|inputs)\b|github\.event\b", expressao),
-               "interpolação no run do job %s: ${{%s}}" % (job, expressao))
+    exigir("${{" not in p.get("run", ""), "interpolação no run do job " + job)
 PY
 }
 
@@ -101,15 +104,105 @@ exigir(fluxo["jobs"]["publicar"]["permissions"] == {"contents": "read", "package
        "permissions do publicar")
 exigir(fluxo["jobs"]["conferir-log"]["permissions"] == {"actions": "read", "contents": "read"},
        "permissions do conferir-log")
+# Acima do passo nem o nome `secrets`, em qualquer caixa: `toJSON(secrets)` levaria todos.
 for job, corpo in fluxo["jobs"].items():
-    exigir("secrets." not in str(corpo.get("env", {})), "segredo no env do job inteiro: " + job)
-exigir("secrets." not in str(fluxo.get("env", {})), "segredo no env do workflow")
+    exigir("secrets" not in str(corpo.get("env", {})).lower(), "segredo no env do job inteiro: " + job)
+exigir("secrets" not in str(fluxo.get("env", {})).lower(), "segredo no env do workflow")
 for job, p in passos:
     if "uses" in p:
         exigir(p["uses"].startswith("actions/"), "action de terceiro: " + p["uses"])
         if p["uses"].startswith("actions/checkout@"):
             exigir(p["with"]["persist-credentials"] is False, "o checkout guarda o token no job " + job)
 PY
+}
+
+gatilhos_e_condicoes() {
+  fluxo <<'PY'
+def linha(texto):
+    return " ".join(str(texto).split())
+
+# O `push` é governado pelo caso do gatilho temporário.
+exigir(set(gatilhos) - {"push"} == {"workflow_run", "workflow_dispatch"}, "gatilhos: %s" % sorted(gatilhos))
+exigir(gatilhos["workflow_run"] == {"workflows": ["CI"], "types": ["completed"], "branches": ["main"]},
+       "o gatilho workflow_run mudou")
+exigir(set(fluxo["jobs"]) == {"publicar", "conferir-log"}, "os jobs mudaram")
+publicar, conferir = fluxo["jobs"]["publicar"], fluxo["jobs"]["conferir-log"]
+exigir(linha(publicar["if"]) == "github.event_name != 'workflow_run' || "
+       "(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && "
+       "github.event.workflow_run.head_repository.full_name == github.repository)", "a condição do publicar mudou")
+exigir(publicar["concurrency"] == {"group": "deploy-hml", "cancel-in-progress": False}, "concurrency do publicar")
+exigir(publicar["environment"] == "hml" and conferir["environment"] == "hml", "os jobs têm de usar o Environment hml")
+exigir(conferir["needs"] == "publicar" and linha(conferir["if"]) == "always() && needs.publicar.result != 'skipped'",
+       "a condição do conferir-log mudou")
+exigir(passo("limpeza")["if"] == "always()", "a limpeza tem de rodar sempre")
+exigir(publicar["steps"][-1].get("id") == "limpeza", "a limpeza tem de ser o último passo")
+PY
+}
+
+# O `docker` de mentira: cada consulta autenticada ao manifesto consome uma linha de `respostas` (a última se
+# repete); `ok` é a tag que existe. A consulta anônima (com DOCKER_CONFIG) obedece a $ANONIMO.
+imagem_nunca_reconstruida() {
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/docker" <<'FALSO'
+#!/usr/bin/env bash
+case "$1" in
+  login) cat >/dev/null ;;
+  build | push) echo "$1" >> "$FALSO_DIR/feito" ;;
+  manifest)
+    if [ -n "${DOCKER_CONFIG:-}" ]; then
+      [ "$ANONIMO" = ok ] || { echo denied >&2; exit 1; }
+      exit 0
+    fi
+    echo x >> "$FALSO_DIR/consultas"
+    resposta="$(head -n 1 "$FALSO_DIR/respostas")"
+    [ "$(wc -l < "$FALSO_DIR/respostas")" -le 1 ] || sed -i 1d "$FALSO_DIR/respostas"
+    [ "$resposta" = ok ] || { echo "$resposta" >&2; exit 1; }
+    ;;
+esac
+FALSO
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/sleep"
+  chmod +x "$tmp/bin/docker" "$tmp/bin/sleep"
+  unset DOCKER_CONFIG
+  export FALSO_DIR="$tmp" PATH="$tmp/bin:$PATH" ANONIMO=ok GH_TOKEN=x GITHUB_ACTOR=y IMAGEM=ghcr.io/d/r:abc VERSAO=abc
+
+  imagem_com ok
+  esperar 0 nao 1
+  imagem_com 'manifest unknown'
+  esperar 0 sim 1
+  imagem_com 'no such manifest: ghcr.io/d/r:abc'
+  esperar 0 sim 1
+  imagem_com 'name unknown'
+  esperar 0 sim 1
+  imagem_com denied ok
+  esperar 0 nao 2
+  imagem_com denied
+  esperar 0 sim 5
+  imagem_com 'dial tcp: i/o timeout'
+  esperar 1 nao 5
+  imagem_com denied denied denied denied 'dial tcp: i/o timeout'
+  esperar 1 nao 5
+  imagem_com 'docker: executable file not found in $PATH'
+  esperar 1 nao 5
+  ANONIMO=recusa imagem_com ok
+  esperar 1 nao 1
+  [[ $saida == *"Torne o pacote"* ]] || falhar "não mandou tornar o pacote público: $saida"
+}
+
+imagem_com() {
+  rm -f "$tmp/feito" "$tmp/consultas"
+  printf '%s\n' "$@" > "$tmp/respostas"
+  resposta_dada="$*"
+  rodar_passo imagem
+}
+
+# esperar <0|1: passou ou falhou> <construiu: sim|nao> <consultas autenticadas>
+esperar() {
+  local construiu=nao
+  [ ! -e "$tmp/feito" ] || construiu=sim
+  [ "$((codigo != 0))" -eq "$1" ] || falhar "[$resposta_dada] saiu $codigo: $saida"
+  [ "$construiu" = "$2" ] || falhar "[$resposta_dada] construiu=$construiu, esperado $2"
+  [ "$construiu" = nao ] || [ "$(tr '\n' ' ' < "$tmp/feito")" = "build push " ] || falhar "[$resposta_dada] sem push"
+  [ "$(wc -l < "$tmp/consultas")" -eq "$3" ] || falhar "[$resposta_dada] $(wc -l < "$tmp/consultas") consultas, esperado $3"
 }
 
 # O `getent` de mentira imita o de verdade numa máquina sem IPv6 (o runner): sem `-A`, o AAAA não aparece,
@@ -178,7 +271,8 @@ log_completo_ou_nada() {
   cat > "$tmp/bin/gh" <<'FALSO'
 #!/usr/bin/env bash
 case "$2" in
-  */attempts/2/jobs*) printf '%s\n' "$JOB" ;;
+  */attempts/2/jobs*) [ "$JOB" != erro ] || exit 1; printf '%s\n' "$JOB" ;;
+  */attempts/1/jobs*) printf '%s\n' "${JOB_ANTERIOR:-}" ;;
   */jobs/77/logs) echo x >> "$FALSO_DIR/downloads"; cat "$FALSO_DIR/log" ;;
   *) exit 1 ;;
 esac
@@ -208,12 +302,24 @@ FALSO
   JOB='77 cancelled 0' rodar_passo log
   [ "$codigo" -eq 0 ] || falhar "o job que nem começou reprovou: $saida"
   if grep -qx 'conferir=sim' "$tmp/saidas"; then falhar "mandou conferir um log que não existe"; fi
+
+  # "Re-run" só do conferir-log: a tentativa de agora não lista o publicar, que ficou na anterior.
+  : > "$tmp/saidas"
+  echo "2026-01-01T00:00:00Z == fim do job publicar" > "$tmp/log"
+  JOB='' JOB_ANTERIOR='77 success 9' rodar_passo log
+  [ "$codigo" -eq 0 ] || falhar "não achou o publicar da tentativa anterior: $saida"
+  grep -qx 'conferir=sim' "$tmp/saidas" || falhar "o log da tentativa anterior não seria conferido"
+  # Já um erro da consulta não autoriza olhar a tentativa anterior: o log de agora ficaria sem conferir.
+  JOB=erro JOB_ANTERIOR='77 success 9' rodar_passo log
+  [ "$codigo" -ne 0 ] || falhar "com erro na consulta, conferiu o log de outra tentativa"
 }
 
 caso "recriar so por botao" recriar_so_por_botao
 caso "sem interpolacao de segredo ou entrada no shell" sem_interpolacao
 caso "gatilho temporario fora da main" gatilho_temporario
 caso "permissoes minimas e so actions oficiais" permissoes_e_actions
+caso "gatilhos, condicoes e fila" gatilhos_e_condicoes
+caso "a tag publicada nunca e reconstruida" imagem_nunca_reconstruida
 caso "dns so com o A da VPS" dns_so_o_a
 caso "chave colada do windows" chave_colada
 caso "log incompleto nao passa por limpo" log_completo_ou_nada
