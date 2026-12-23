@@ -191,4 +191,6 @@ jobs:
           sudo docker ps -a || true
           sudo docker compose -p rastru-deploy logs --no-color --tail 200 || true
           sudo journalctl -u ssh -u docker --no-pager -n 100 || true
+          # Quem segura as portas: o runner pode ter serviço próprio nelas.
+          sudo ss -ltnp || true
           df -h /

@@ -3,6 +3,7 @@
 # deploy e a verificação são os mesmos scripts da VPS (gerar-segredos.sh, montar-segredos.sh, publicar.sh e
 # verificar.sh).
 #   bash deploy/subir-local.sh              sobe e verifica
+# A 443 é publicada só em 127.0.0.1; RASTRU_PORTA_HTTPS=443 publica em todos os endereços.
 #   bash deploy/subir-local.sh --derrubar   derruba tudo, apaga os volumes, deploy/local/ e deploy/.env
 #   bash deploy/subir-local.sh --logs       mostra os logs dos serviços que ficam de pé (o banco-hml é `run --rm`: a saída dele está no log do passo "preparar o banco", do publicar.sh)
 set -euo pipefail
@@ -17,6 +18,9 @@ imagem_do_ambiente="${RASTRU_IMAGEM:-}"
 export RASTRU_IMAGEM="${RASTRU_IMAGEM:-rastru:local}"
 export RASTRU_DOMINIO_HML="hml.localhost"
 export RASTRU_SEGREDOS="$local_dir"
+# Só em 127.0.0.1: o runner do GitHub (job `imagem`) pode ter um proxy dele na 443 de outro endereço de
+# loopback (egress-outbound-proxy, actions/runner-images#15496), e publicar em 0.0.0.0:443 falharia.
+export RASTRU_PORTA_HTTPS="${RASTRU_PORTA_HTTPS:-127.0.0.1:443}"
 export NO_PROXY="hml.localhost,localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 

@@ -135,6 +135,14 @@ casos() {
   passou
 
   caso "o primeiro deploy passa na verificacao"
+  # Alguns runners do GitHub rodam um proxy de saída próprio (egress-outbound-proxy, ver
+  # actions/runner-images#15496) que ocupa a 443 noutro endereço de loopback, e publicar em 0.0.0.0:443 falha.
+  # Aqui a 443 vai só em 127.0.0.1; a 80 segue em 0.0.0.0. Na VPS vale o padrão do compose.yaml.
+  # O compose roda na sessão SSH do deploy, e o enviar.sh não repassa a variável: o pam_env a lê deste arquivo.
+  echo 'RASTRU_PORTA_HTTPS=127.0.0.1:443' | sudo tee -a /etc/environment >/dev/null
+  # shellcheck disable=SC2016  # a variável é a da sessão remota
+  saida="$(ssh "${opcoes[@]}" "deploy@$ip" 'printf %s "$RASTRU_PORTA_HTTPS"')"
+  [ "$saida" = 127.0.0.1:443 ] || falhar "a RASTRU_PORTA_HTTPS do /etc/environment não chegou à sessão SSH: '$saida'"
   sudo docker load -i "$imagem_tar"
   rm -f "$imagem_tar"
   df -h /
@@ -150,6 +158,8 @@ casos() {
   export RASTRU_IMAGEM=rastru:simulada RASTRU_DOMINIO_HML="$dominio"
   export RASTRU_SSH_CHAVE="$t/chave" RASTRU_SSH_KNOWN_HOSTS="$t/known_hosts"
   enviar "$t/env"
+  saida="$(sudo docker port rastru-deploy-caddy-1 443/tcp)"
+  [ "$saida" = 127.0.0.1:443 ] || falhar "a 443 do Caddy foi publicada em '$saida'"
   # A CA local do Caddy, como no subir-local.sh.
   for _ in $(seq 1 30); do
     # shellcheck disable=SC2024  # o arquivo é deste usuário: só o docker exec precisa de root
