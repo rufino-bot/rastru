@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { useId, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { listarComponentes, type ComponenteDto } from '../api/cadastros'
 import { mensagemDeErro } from '../api/erros'
 import { useBuscaPaginada } from '../hooks/useBuscaPaginada'
@@ -86,7 +86,14 @@ export function SeletorComBusca({
   // Lista nova, destaque zerado. Sem isto o índice 2 de uma lista de três continuaria destacado
   // depois de a busca devolver uma lista de um item só — e `Enter` selecionaria outra coisa, ou
   // coisa nenhuma. `itens` só troca de identidade quando uma carga assenta.
-  useEffect(() => { setDestaque(NENHUM_DESTAQUE) }, [itens])
+  //
+  // O zeramento é DURANTE o render, e não num `useEffect`: o efeito rodava depois de a lista nova já
+  // estar no DOM, e uma seta apertada nesse intervalo era apagada por ele.
+  const [itensDoDestaque, setItensDoDestaque] = useState(itens)
+  if (itensDoDestaque !== itens) {
+    setItensDoDestaque(itens)
+    setDestaque(NENHUM_DESTAQUE)
+  }
 
   function voltarAoRepouso() {
     setAberto(false)

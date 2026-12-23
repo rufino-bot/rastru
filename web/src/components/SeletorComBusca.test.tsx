@@ -190,6 +190,40 @@ describe('SeletorComBusca', () => {
     expect(campo.getAttribute('aria-activedescendant')).toBe(opcoes[0].getAttribute('id'))
   })
 
+  /**
+   * A janela entre a lista chegar ao DOM e os efeitos passivos rodarem: quem vê as opções já pode
+   * apertar a seta. O `MutationObserver` dispara exatamente ali (é uma microtarefa, e os efeitos
+   * passivos são uma macrotarefa). Fora do `act` e com `dispatchEvent`, porque o `act` (e o
+   * `fireEvent`, que passa por ele) esvaziaria os efeitos antes de a janela existir.
+   */
+  it('a seta apertada assim que a lista chega não se perde', async () => {
+    vi.stubGlobal('fetch', fetchPorRota({ '/api/componentes': () => respostaJson(PAGINA) }))
+    render(<SeletorComBusca rotulo="Componente filho" valorSelecionado={null} aoSelecionar={vi.fn()} />)
+    const campo = abrir()
+
+    const ambiente = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const anterior = ambiente.IS_REACT_ACT_ENVIRONMENT
+    ambiente.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      await new Promise<void>((resolver) => {
+        const observador = new MutationObserver(() => {
+          if (screen.queryAllByRole('option').length === 0) return
+          observador.disconnect()
+          campo.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+          resolver()
+        })
+        observador.observe(document.body, { childList: true, subtree: true })
+      })
+      // Deixa o React assentar tudo o que ficou agendado, inclusive um zeramento atrasado.
+      await new Promise((resolver) => setTimeout(resolver, 50))
+      expect(campo.getAttribute('aria-activedescendant')).toBe(
+        screen.getAllByRole('option')[0].getAttribute('id'),
+      )
+    } finally {
+      ambiente.IS_REACT_ACT_ENVIRONMENT = anterior
+    }
+  })
+
   /** Estado VAZIO: texto que distingue "não achei" de "não há nada cadastrado". */
   it('mostra estado vazio quando a busca não achou nada', async () => {
     vi.stubGlobal('fetch', fetchPorRota({
